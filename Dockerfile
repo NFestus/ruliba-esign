@@ -11,7 +11,7 @@ ARG CADDY_IMAGE=caddy:2.10-alpine
 # ───────────── build everything once ─────────────
 FROM ${NODE_IMAGE} AS build
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/api/package.json apps/api/
 COPY apps/web/package.json apps/web/

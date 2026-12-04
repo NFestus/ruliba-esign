@@ -1382,6 +1382,42 @@ paths:
           description: PEM
           content:
             application/x-pem-file: {}
+  /govca/status:
+    get:
+      summary: 'National level (GovCA): whether senders may choose it. Administrators and auditors also get the signing software, organisation certificate and number of documents waiting for the stamp.'
+      responses:
+        '200':
+          description: Status
+  /govca/certificate:
+    put:
+      summary: 'Administrators: add or replace the organisation certificate (multipart: file = .pfx/.p12, password). GovCA checks it; the password is not stored.'
+      responses:
+        '200':
+          description: Status
+        '400':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
+  /govca/enabled:
+    put:
+      summary: 'Administrators: switch the national level on or off ({ enabled }). Needs a valid certificate.'
+      responses:
+        '200':
+          description: Status
+  /govca/waiting:
+    get:
+      summary: 'Administrators: documents waiting for the national stamp (status AWAITING_STAMP).'
+      responses:
+        '200':
+          description: List
+  /govca/stamp:
+    post:
+      summary: 'Administrators: stamp documents ({ documentIds, password }). Each document succeeds or fails on its own; a wrong password stamps nothing (400).'
+      responses:
+        '200':
+          description: '{ stamped, results: [{ id, stamped, message? }] }'
+        '400':
+          $ref: '#/components/responses/Error'
   /verify/crl:
     get:
       summary: 'Public: the authority''s current revocation list (DER), named in every seal certificate'

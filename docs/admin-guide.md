@@ -104,7 +104,21 @@ Outside Ruliba, the seal shows as valid but from an issuer that is not trusted. 
 
 When the seal certificate expires (after 3 years), a new one is made automatically by the next completed document. Documents sealed earlier keep their timestamp, so they still check as signed while the certificate was valid. When the authority itself expires (after 10 years), a new authority is made, and its certificate must be installed on Ruliba computers again. Put both dates in the IT calendar.
 
-**Limit to be aware of:** this is Ruliba's own seal, not a certificate from a licensed Rwandan certification authority. It proves a file came from eSign unchanged; it does not make a signature "secure" in the Law 18/2010 sense. When RISA's national PKI issues certificates to companies, it can be added as a higher signature level.
+**Limit to be aware of:** this is Ruliba's own seal, not a certificate from a licensed Rwandan certification authority. It proves a file came from eSign unchanged; it does not make a signature "secure" in the Law 18/2010 sense. For that, use the national level below.
+
+## 6a. National level (GovCA)
+
+Documents at the national level are certified with Ruliba's **organisation certificate** from Rwanda's national certification authority (RISA's GovCA), using RISA's own signing software inside eSign. PDF readers show the certification, with RISA's trusted timestamp, without installing anything.
+
+**Set it up** (Settings → Digital seal and GovCA, administrators):
+
+1. **Signing software:** shows a tick when RISA's software works on the server. If it does not, tell the IT office (the server must reach `va.govca.rw`, RISA's timestamp service and GovCA's revocation lists).
+2. **Organisation certificate:** **Add the organisation certificate**, choose the `.pfx`/`.p12` file from RISA and type its password. eSign asks GovCA to check it and refuses an individual, expired, withdrawn or non-GovCA certificate. The file is kept encrypted; **the password is not kept** (RISA's rule). To renew, use **Replace the certificate**: documents already stamped keep the old one.
+3. **Switched on:** turn on the switch. Senders then see **Signature level** on the Send step and can choose **National level (GovCA)**. A document type can require it (Document types → minimum level); such documents cannot be sent while the national level is off.
+
+**Stamping.** When everyone has signed a national-level document, it shows **Waiting for the national stamp** and every administrator gets an email. Open **To stamp** in the menu, tick the documents, type the certificate password and press **Stamp**. Each document is certified (the signed copy and its certificate of completion), marked completed, and everyone receives the signed copy. Until then nobody can download it. A wrong password stamps nothing and is recorded in the activity log.
+
+Ask RISA (pki@risa.gov.rw) for a **test** organisation certificate to try this before using the real one. RISA requires the system to be hosted in Rwanda.
 
 ## 7. Activity log
 

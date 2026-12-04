@@ -44,6 +44,8 @@ export const documentStatusEnum = pgEnum('document_status', [
   'PENDING_APPROVAL',
   'IN_PROGRESS',
   'COMPLETED',
+  // National level (GovCA): everyone has signed; waiting for a person to apply Ruliba's GovCA stamp.
+  'AWAITING_STAMP',
   'DECLINED',
   'VOIDED',
   'EXPIRED',
@@ -334,7 +336,9 @@ export const signingCertificates = pgTable('signing_certificates', {
   serialNumber: text('serial_number').notNull().unique(),
   fingerprintSha256: char('fingerprint_sha256', { length: 64 }).notNull().unique(),
   certPem: text('cert_pem').notNull(),
-  privateKeyEnc: text('private_key_enc'), // AES-256-GCM with the master key; null for certificates held elsewhere (GovCA)
+  // AES-256-GCM with the master key: the private key (PEM) for platform certificates; for a GovCA
+  // organisation certificate, the whole PKCS#12 file (base64). Its password is never stored.
+  privateKeyEnc: text('private_key_enc'),
   notBefore: ts('not_before').notNull(),
   notAfter: ts('not_after').notNull(),
   revokedAt: ts('revoked_at'),

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api';
 import { ErrorBox, formatDate } from '../../components/ui';
+import { GovcaPanel } from './Govca';
 
 interface Cert {
   id: string;
@@ -15,12 +16,14 @@ interface Cert {
 }
 
 const KIND: Record<string, string> = { AUTHORITY: 'Authority (issues the seal)', ORGANIZATION_SEAL: 'Document seal (signs every completed document)' };
+const kindLabel = (c: Cert) => (c.level === 'GOVCA' ? 'GovCA organisation certificate (national stamp)' : (KIND[c.kind] ?? c.kind));
 
 /** Ruliba's platform signing certificates, and how to make Adobe Reader trust them. */
 export function SigningPage() {
   const q = useQuery({ queryKey: ['signing-certificates'], queryFn: () => api<Cert[]>('/signing/certificates') });
   return (
     <div className="stack">
+      <GovcaPanel />
       <section className="panel panel-pad">
         <h2>Digital seal</h2>
         <p style={{ marginTop: 8 }}>
@@ -29,7 +32,7 @@ export function SigningPage() {
         </p>
         <p className="small muted" style={{ marginTop: 8 }}>
           This seal is Ruliba's own (platform level). It proves the file came from this system unchanged; it is not a certificate from a licensed Rwandan certification authority.
-          For documents that the law or a counterparty requires to carry a certified signature, keep using the paper process or a GovCA certificate.
+          For documents that the law or a counterparty requires to carry a certified signature, use the national level (GovCA) above.
         </p>
         <p style={{ marginTop: 12 }}>
           <a className="btn btn-secondary" href="/api/verify/authority-certificate">
@@ -61,7 +64,7 @@ export function SigningPage() {
                 <td>
                   <b>{c.holderName}</b>
                   <span className="small muted" style={{ display: 'block' }}>
-                    {KIND[c.kind] ?? c.kind}
+                    {kindLabel(c)}
                     {c.revokedAt ? `, withdrawn ${formatDate(c.revokedAt)}` : ''}
                   </span>
                 </td>

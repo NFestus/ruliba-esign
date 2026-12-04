@@ -144,7 +144,7 @@ export function DocumentTypesPage() {
             <Field label="Lowest signature level" id="lvl">
               <select id="lvl" className="input" value={editing.minSignatureLevel} onChange={(e) => setEditing({ ...editing, minSignatureLevel: e.target.value as DocType['minSignatureLevel'] })}>
                 <option value="PLATFORM">Platform signature</option>
-                <option value="GOVCA">National signature (GovCA), not switched on yet</option>
+                <option value="GOVCA">National signature (GovCA): Ruliba's GovCA stamp</option>
               </select>
             </Field>
             <TextField

@@ -72,3 +72,10 @@ A few tests skip without LibreOffice (`soffice`) / `pdfsig`.
 - Accounts that existed before activation links (migrations 0005/0006) are ACTIVE, marked activated, and are **not** forced to change their password. Only accounts added afterwards go through activation.
 - Drizzle runs all pending migrations in one transaction: a migration must not use an enum value added by an earlier migration in the same batch (PostgreSQL: "unsafe use of new value").
 - E2E helper: `activateAndSignIn(app, email)` in `apps/api/test/helpers.ts`.
+
+## National level (RISA GovCA)
+
+- RISA's SDK `@risa/pki-signing` (+ `-engine`) from `packages.govca.rw` (`.npmrc`). It is ESM with an import-only export: load it only through `apps/api/src/govca/govca-sdk.ts` (`loadGovcaSdk`, real dynamic import); everything else uses the `GovcaSdk` interface. Docs: https://documentation.govca.rw (NPM tab).
+- Organisation certificate = `signing_certificates` row `kind ORGANIZATION_SEAL, level GOVCA`, PKCS#12 encrypted in `privateKeyEnc` (context `govca:<fingerprint>`). **Never store or log its password** (RISA's rule): typed to add it (`PUT /api/govca/certificate`) and for each stamp (`POST /api/govca/stamp`). Platform seal code must keep filtering `level = 'PLATFORM'`.
+- `documents.signatureLevel` is set at send (`signatureLevel` in the send body, or the type's `minSignatureLevel`); GOVCA only when switched on (`settings.govca`). After the last signature the finaliser stores the unsealed SIGNED + CERTIFICATE files and sets `AWAITING_STAMP` (no downloads, admins emailed `stamp-waiting`); `FinalizerService.applyGovcaStamp` certifies both, adds SEALED, completes and emails everyone.
+- Tests use a stand-in SDK (`app.get(GovcaService).useSdk(fake)`, see `test/govca.e2e-spec.ts`): the real SDK accepts only genuine GovCA certificates.

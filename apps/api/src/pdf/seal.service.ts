@@ -65,7 +65,7 @@ export class SealService {
     const usable = async (q: Pick<Database, 'query'>) =>
       (
         await q.query.signingCertificates.findMany({
-          where: and(eq(signingCertificates.kind, 'ORGANIZATION_SEAL'), isNull(signingCertificates.revokedAt), gt(signingCertificates.notAfter, now)),
+          where: and(eq(signingCertificates.kind, 'ORGANIZATION_SEAL'), eq(signingCertificates.level, 'PLATFORM'), isNull(signingCertificates.revokedAt), gt(signingCertificates.notAfter, now)),
           orderBy: (c, { desc }) => desc(c.notBefore),
         })
       ).find((c) => this.hasCrlAddress(c.certPem));
@@ -77,10 +77,10 @@ export class SealService {
       const again = await usable(tx);
       if (again) return again;
       const replaced = await tx.query.signingCertificates.findFirst({
-        where: and(eq(signingCertificates.kind, 'ORGANIZATION_SEAL'), isNull(signingCertificates.revokedAt), gt(signingCertificates.notAfter, now)),
+        where: and(eq(signingCertificates.kind, 'ORGANIZATION_SEAL'), eq(signingCertificates.level, 'PLATFORM'), isNull(signingCertificates.revokedAt), gt(signingCertificates.notAfter, now)),
       });
 
-      let ca = await tx.query.signingCertificates.findFirst({ where: and(eq(signingCertificates.kind, 'AUTHORITY'), isNull(signingCertificates.revokedAt), gt(signingCertificates.notAfter, now)) });
+      let ca = await tx.query.signingCertificates.findFirst({ where: and(eq(signingCertificates.kind, 'AUTHORITY'), eq(signingCertificates.level, 'PLATFORM'), isNull(signingCertificates.revokedAt), gt(signingCertificates.notAfter, now)) });
       if (!ca) {
         const made = makeCertificate({ commonName: AUTHORITY_NAME, years: 10, isCa: true });
         [ca] = await tx.insert(signingCertificates).values(this.row('AUTHORITY', AUTHORITY_NAME, made)).returning();
@@ -114,14 +114,14 @@ export class SealService {
 
   async authority() {
     await this.currentSeal();
-    const ca = await this.db.query.signingCertificates.findFirst({ where: and(eq(signingCertificates.kind, 'AUTHORITY'), isNull(signingCertificates.revokedAt)), orderBy: (c, { desc }) => desc(c.notBefore) });
+    const ca = await this.db.query.signingCertificates.findFirst({ where: and(eq(signingCertificates.kind, 'AUTHORITY'), eq(signingCertificates.level, 'PLATFORM'), isNull(signingCertificates.revokedAt)), orderBy: (c, { desc }) => desc(c.notBefore) });
     return ca!;
   }
 
   /** The authority's current revocation list (DER), signed now. Lists any revoked seal certificates. */
   async crl(): Promise<Buffer> {
     const ca = await this.authority();
-    const revoked = await this.db.query.signingCertificates.findMany({ where: and(eq(signingCertificates.kind, 'ORGANIZATION_SEAL'), isNotNull(signingCertificates.revokedAt)) });
+    const revoked = await this.db.query.signingCertificates.findMany({ where: and(eq(signingCertificates.kind, 'ORGANIZATION_SEAL'), eq(signingCertificates.level, 'PLATFORM'), isNotNull(signingCertificates.revokedAt)) });
     return makeCrl({
       caCertDer: certDer(ca.certPem),
       caKeyPem: this.crypto.decryptSecret(ca.privateKeyEnc!, `cert:${ca.serialNumber}`),

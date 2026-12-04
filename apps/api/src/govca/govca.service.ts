@@ -1,0 +1,269 @@
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
+import { and, asc, count, desc, eq, isNull } from 'drizzle-orm';
+import { X509Certificate } from 'node:crypto';
+import { AuditService } from '../audit/audit.service';
+import { AuthUser } from '../auth/decorators';
+import { CryptoService } from '../common/crypto.service';
+import { RequestMeta } from '../common/request-meta';
+import { AppConfig, CONFIG } from '../config';
+import { Database, DbService } from '../db/db';
+import { documents, settings, signingCertificates } from '../db/schema';
+import { FinalizerService, StampConflict } from '../documents/finalizer.service';
+import { GovcaError, GovcaSdk, loadGovcaSdk } from './govca-sdk';
+
+const SETTINGS_KEY = 'govca';
+interface GovcaSettings {
+  enabled: boolean;
+  addedBy?: { id: string; name: string } | null;
+  addedAt?: string | null;
+}
+
+/** RISA's error codes in plain words for staff. */
+function explain(e: unknown): Error {
+  if (!(e instanceof GovcaError)) return e as Error;
+  const message: Record<string, string> = {
+    WRONG_PASSWORD: 'That password does not open the certificate.',
+    CERTIFICATE_REVOKED: 'GovCA could not confirm this certificate: it has been withdrawn (revoked), or it does not lead back to GovCA. Contact RISA (pki@risa.gov.rw).',
+    CERTIFICATE_UNTRUSTED: 'This certificate was not issued by GovCA (Rwanda national PKI).',
+    INVALID_CERTIFICATE: 'This certificate has expired or cannot be used. Renew it with GovCA.',
+    STAMPING_NOT_ALLOWED: 'This is an individual certificate. The national stamp needs Ruliba\'s organisation certificate.',
+    TSA_UNAVAILABLE: "RISA's timestamp service cannot be reached. Try again in a few minutes.",
+    INVALID_INPUT: 'This file is not a certificate (.pfx or .p12) that GovCA can read.',
+  };
+  const text = message[e.code];
+  if (!text) return new UnprocessableEntityException(`GovCA: ${e.message}`);
+  return e.code === 'WRONG_PASSWORD' || e.code === 'INVALID_INPUT' ? new BadRequestException({ message: text, code: e.code }) : new UnprocessableEntityException({ message: text, code: e.code });
+}
+
+/**
+ * National level (RISA GovCA). Ruliba's organisation certificate (a PKCS#12 file) is kept encrypted
+ * with the master key; its password is never stored: an administrator types it to add the certificate
+ * and again each time documents are stamped (RISA's rule). Documents at this level wait, after the
+ * last signature, until they are stamped (FinalizerService.applyGovcaStamp).
+ */
+@Injectable()
+export class GovcaService {
+  private readonly log = new Logger('GovCA');
+  private readonly db: Database;
+  private sdkLoad: Promise<GovcaSdk> | null = null;
+
+  constructor(
+    @Inject(DbService) dbs: { db: Database },
+    private readonly crypto: CryptoService,
+    private readonly audit: AuditService,
+    private readonly finalizer: FinalizerService,
+    @Inject(CONFIG) private readonly config: Pick<AppConfig, 'GOVCA_WORK_DIR'>,
+  ) {
+    this.db = dbs.db;
+  }
+
+  /** RISA's SDK, loaded once. A failure is remembered for a minute, then tried again. */
+  private sdk(): Promise<GovcaSdk> {
+    if (!this.sdkLoad) {
+      this.sdkLoad = loadGovcaSdk(this.config.GOVCA_WORK_DIR).catch((e) => {
+        this.log.error(`RISA GovCA SDK could not be loaded: ${(e as Error).message}`);
+        setTimeout(() => (this.sdkLoad = null), 60_000).unref();
+        throw e;
+      });
+    }
+    return this.sdkLoad;
+  }
+
+  /** Tests: the SDK accepts only real GovCA certificates, so they use a stand-in. */
+  useSdk(sdk: GovcaSdk) {
+    this.sdkLoad = Promise.resolve(sdk);
+  }
+
+  private async settings(): Promise<GovcaSettings> {
+    const row = await this.db.query.settings.findFirst({ where: eq(settings.key, SETTINGS_KEY) });
+    return { enabled: false, ...((row?.value as GovcaSettings | undefined) ?? {}) };
+  }
+
+  private currentCertificate() {
+    return this.db.query.signingCertificates.findFirst({
+      where: and(eq(signingCertificates.level, 'GOVCA'), eq(signingCertificates.kind, 'ORGANIZATION_SEAL'), isNull(signingCertificates.revokedAt)),
+      orderBy: [desc(signingCertificates.createdAt)],
+    });
+  }
+
+  /** Whether senders may choose the national level: switched on, with a certificate that has not expired. */
+  async isEnabled(): Promise<boolean> {
+    const [s, cert] = await Promise.all([this.settings(), this.currentCertificate()]);
+    return s.enabled && !!cert && cert.notAfter > new Date();
+  }
+
+  /** The three steps of the settings page: signing software, organisation certificate, switched on. */
+  async status() {
+    const [s, cert, waiting] = await Promise.all([
+      this.settings(),
+      this.currentCertificate(),
+      this.db.select({ n: count() }).from(documents).where(eq(documents.status, 'AWAITING_STAMP')),
+    ]);
+    let software: { installed: boolean; version: string | null; problem: string | null };
+    try {
+      const v = await (await this.sdk()).version();
+      software = { installed: true, version: v.engine, problem: null };
+    } catch (e) {
+      software = { installed: false, version: null, problem: (e as Error).message };
+    }
+    return {
+      software,
+      certificate: cert
+        ? {
+            holderName: cert.holderName,
+            holderEmail: cert.holderEmail,
+            serialNumber: cert.serialNumber,
+            fingerprintSha256: cert.fingerprintSha256,
+            notBefore: cert.notBefore,
+            notAfter: cert.notAfter,
+            expired: cert.notAfter <= new Date(),
+            addedBy: s.addedBy?.name ?? null,
+            addedAt: s.addedAt ?? cert.createdAt.toISOString(),
+          }
+        : null,
+      enabled: s.enabled && !!cert && cert.notAfter > new Date(),
+      waiting: waiting[0]?.n ?? 0,
+    };
+  }
+
+  /**
+   * Adds (or replaces) Ruliba's organisation certificate. The password is used to open the file and
+   * have GovCA check it, then forgotten. Individual, expired, revoked or non-GovCA certificates are refused.
+   */
+  async addCertificate(pfx: Buffer | undefined, password: string, by: AuthUser, meta: RequestMeta) {
+    if (!pfx?.length) throw new BadRequestException('Choose the certificate file (.pfx or .p12).');
+    if (!password) throw new BadRequestException('Enter the certificate password.');
+    const sdk = await this.sdk().catch(() => {
+      throw new UnprocessableEntityException("RISA's signing software is not available on the server. Tell the IT office.");
+    });
+    let der: Buffer;
+    let info;
+    let status;
+    try {
+      der = sdk.certificateDer(pfx, password);
+      info = await sdk.inspect(pfx, password);
+      status = await sdk.check(pfx, password);
+    } catch (e) {
+      throw explain(e);
+    }
+    if (info.individual) throw explain(new GovcaError('STAMPING_NOT_ALLOWED', 'individual certificate'));
+    if (!status.valid) {
+      const why: Record<string, string> = {
+        EXPIRED: 'This certificate has expired. Renew it with GovCA.',
+        REVOKED: 'GovCA reports this certificate as withdrawn (revoked).',
+        UNTRUSTED: 'This certificate was not issued by GovCA (Rwanda national PKI).',
+        OWNERSHIP_NOT_PROVEN: 'The file does not contain the private key that belongs to this certificate.',
+        STATUS_UNKNOWN: "GovCA could not confirm this certificate's status. Check the server's internet connection and try again.",
+      };
+      throw new UnprocessableEntityException({ message: why[status.verdict] ?? `GovCA did not accept this certificate (${status.verdict}).`, code: status.verdict });
+    }
+
+    const x509 = new X509Certificate(der);
+    const fingerprint = x509.fingerprint256.replace(/:/g, '').toLowerCase();
+    const replaced = await this.currentCertificate();
+    if (replaced?.fingerprintSha256 === fingerprint) throw new ConflictException('This certificate is already the one in use.');
+    await this.db.transaction(async (tx) => {
+      if (replaced) await tx.update(signingCertificates).set({ revokedAt: new Date(), revokeReason: 'Replaced by a new GovCA certificate' }).where(eq(signingCertificates.id, replaced.id));
+      await tx.insert(signingCertificates).values({
+        kind: 'ORGANIZATION_SEAL',
+        level: 'GOVCA',
+        holderName: info.commonName.slice(0, 160),
+        holderEmail: info.email?.slice(0, 254) ?? null,
+        serialNumber: x509.serialNumber.toLowerCase(),
+        fingerprintSha256: fingerprint,
+        certPem: x509.toString(),
+        privateKeyEnc: this.crypto.encryptSecret(pfx.toString('base64'), `govca:${fingerprint}`),
+        notBefore: new Date(x509.validFrom),
+        notAfter: new Date(x509.validTo),
+      });
+      const s = await tx.query.settings.findFirst({ where: eq(settings.key, SETTINGS_KEY) });
+      const value: GovcaSettings = { enabled: false, ...((s?.value as GovcaSettings | undefined) ?? {}), addedBy: { id: by.id, name: by.name }, addedAt: new Date().toISOString() };
+      await tx.insert(settings).values({ key: SETTINGS_KEY, value, updatedById: by.id }).onConflictDoUpdate({ target: settings.key, set: { value, updatedById: by.id } });
+      await this.audit.record(
+        {
+          type: 'govca.certificate_added',
+          meta,
+          actor: by,
+          details: { holder: info.commonName, issuer: info.issuer, serial: x509.serialNumber, fingerprint, notAfter: new Date(x509.validTo).toISOString(), verdict: status.verdict, replaces: replaced?.fingerprintSha256 ?? null },
+        },
+        tx,
+      );
+    });
+    return this.status();
+  }
+
+  /** Lets senders choose the national level (or stops new documents using it; those already sent keep it). */
+  async setEnabled(enabled: boolean, by: AuthUser, meta: RequestMeta) {
+    const cert = await this.currentCertificate();
+    if (enabled && (!cert || cert.notAfter <= new Date())) throw new BadRequestException('Add a valid organisation certificate first.');
+    await this.db.transaction(async (tx) => {
+      const s = await tx.query.settings.findFirst({ where: eq(settings.key, SETTINGS_KEY) });
+      const value: GovcaSettings = { ...((s?.value as GovcaSettings | undefined) ?? {}), enabled };
+      await tx.insert(settings).values({ key: SETTINGS_KEY, value, updatedById: by.id }).onConflictDoUpdate({ target: settings.key, set: { value, updatedById: by.id } });
+      await this.audit.record({ type: enabled ? 'govca.switched_on' : 'govca.switched_off', meta, actor: by, details: { certificate: cert?.fingerprintSha256 ?? null } }, tx);
+    });
+    return this.status();
+  }
+
+  /** Documents everyone has signed that wait for the national stamp, oldest first. */
+  async waiting() {
+    const rows = await this.db.query.documents.findMany({
+      where: eq(documents.status, 'AWAITING_STAMP'),
+      orderBy: [asc(documents.completedAt)],
+      columns: { id: true, title: true, referenceNo: true, completedAt: true, counterparty: true },
+      with: { sender: { columns: { fullName: true } }, documentType: { columns: { name: true } } },
+    });
+    return rows.map((d) => ({ id: d.id, title: d.title, referenceNo: d.referenceNo, counterparty: d.counterparty, signedAt: d.completedAt, sender: d.sender.fullName, type: d.documentType.name }));
+  }
+
+  /**
+   * Stamps documents with Ruliba's organisation certificate. The password is checked once, used for
+   * this request only and never stored or logged. Each document succeeds or fails on its own.
+   */
+  async stamp(ids: string[], password: string, by: AuthUser, meta: RequestMeta) {
+    const cert = await this.currentCertificate();
+    if (!cert || !cert.privateKeyEnc) throw new BadRequestException('No organisation certificate has been added.');
+    if (cert.notAfter <= new Date()) throw new UnprocessableEntityException('The organisation certificate has expired. Add the renewed one first.');
+    const sdk = await this.sdk().catch(() => {
+      throw new UnprocessableEntityException("RISA's signing software is not available on the server. Tell the IT office.");
+    });
+    const pfx = Buffer.from(this.crypto.decryptSecret(cert.privateKeyEnc, `govca:${cert.fingerprintSha256}`), 'base64');
+    try {
+      sdk.certificateDer(pfx, password); // a wrong password stops here, before any document is touched
+    } catch (e) {
+      if (e instanceof GovcaError && e.code === 'WRONG_PASSWORD') {
+        await this.audit.record({ type: 'govca.stamp_password_wrong', meta, actor: by, details: { documents: ids.length } });
+      }
+      throw explain(e);
+    }
+
+    const results: { id: string; stamped: boolean; message?: string }[] = [];
+    for (const id of ids) {
+      try {
+        await this.finalizer.applyGovcaStamp(
+          id,
+          {
+            certificateFingerprint: cert.fingerprintSha256,
+            holder: cert.holderName,
+            stamp: async (pdf, what) => {
+              try {
+                return await sdk.certify(pdf, pfx, password, `${id}:${what}:${by.id}`);
+              } catch (e) {
+                throw explain(e);
+              }
+            },
+          },
+          by,
+          meta,
+        );
+        results.push({ id, stamped: true });
+      } catch (e) {
+        const message = e instanceof StampConflict ? e.message : e instanceof Error && 'getResponse' in e ? (e as Error).message : 'The stamp could not be applied. Try again; if it keeps failing, tell the IT office.';
+        if (!(e instanceof StampConflict)) this.log.error(`GovCA stamp of ${id} failed: ${(e as Error).message}`);
+        await this.audit.record({ type: 'govca.stamp_failed', meta, actor: by, documentId: id, details: { reason: (e as Error).message.slice(0, 300) } });
+        results.push({ id, stamped: false, message });
+      }
+    }
+    return { results, stamped: results.filter((r) => r.stamped).length };
+  }
+}

@@ -8,6 +8,7 @@ export type TemplateName =
   | 'sign-invite'
   | 'sign-code'
   | 'document-completed'
+  | 'stamp-waiting'
   | 'document-declined'
   | 'document-voided'
   | 'document-expired'
@@ -154,6 +155,23 @@ This link works once, until ${d.expires}. ${d.byAdmin ? '' : 'If you did not ask
           appUrl,
         ),
         text: `Hello ${d.name},\n\nEveryone has signed "${d.title}"${d.reference ? ` (${d.reference})` : ''}.\n${d.attached ? 'The signed copy, with its signing record, is attached.' : 'The signed copy is too large to attach. Ask the sender for it.'}\n\nFingerprint of the signed file (SHA-256): ${d.sha256}`,
+      };
+
+    case 'stamp-waiting':
+      return {
+        html: layout(
+          `Ready for the national stamp: ${d.title}`,
+          p(`Hello ${e('name')},`) +
+            p(`Everyone has signed <b>${e('title')}</b>${d.reference ? ` (${e('reference')})` : ''}. It needs Ruliba's GovCA stamp before it is complete and sent to everyone.`) +
+            p('Open the list of documents waiting for the stamp and enter the certificate password to stamp them.') +
+            button(d.link, 'Open documents to stamp'),
+          appUrl,
+        ),
+        text: `Hello ${d.name},
+
+Everyone has signed "${d.title}"${d.reference ? ` (${d.reference})` : ''}. It needs Ruliba's GovCA stamp before it is complete and sent to everyone.
+
+Stamp it here: ${d.link}`,
       };
 
     case 'document-declined':

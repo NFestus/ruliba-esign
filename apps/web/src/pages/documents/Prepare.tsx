@@ -7,6 +7,7 @@ import { PdfPages, PageSize } from '../../components/PdfPages';
 import { IconSearch } from '../../components/icons';
 import { Dialog, ErrorBox, Field as FormField, TextField } from '../../components/ui';
 import { SIGNER_COLOURS } from '../../labels';
+import { useGovcaStatus } from '../settings/Govca';
 import { DocumentDetail, Field, pageCountOf } from './types';
 
 type Step = 'signers' | 'fields' | 'send';
@@ -46,6 +47,8 @@ export function PreparePage() {
   const [message, setMessage] = useState('');
   const [days, setDays] = useState(30);
   const [reminder, setReminder] = useState<number | null>(3);
+  const [level, setLevel] = useState<'PLATFORM' | 'GOVCA'>('PLATFORM');
+  const govca = useGovcaStatus();
   const [counterparty, setCounterparty] = useState('');
   const [value, setValue] = useState('');
   const [currency, setCurrency] = useState('');
@@ -170,7 +173,7 @@ export function PreparePage() {
   async function send() {
     const ok = await run(async () => {
       await saveDetails();
-      await api(`/documents/${id}/send`, { body: { emailSubject: subject.trim() || null, emailMessage: message.trim() || null, expiresInDays: days, reminderEveryDays: reminder } });
+      await api(`/documents/${id}/send`, { body: { emailSubject: subject.trim() || null, emailMessage: message.trim() || null, expiresInDays: days, reminderEveryDays: reminder, signatureLevel: doc?.documentType.minSignatureLevel === 'GOVCA' ? 'GOVCA' : level } });
     });
     if (ok) {
       void qc.invalidateQueries({ queryKey: ['documents'] });
@@ -319,6 +322,13 @@ export function PreparePage() {
               </div>
             )}
           </section>
+          <SignatureLevelPanel
+            required={doc.documentType.minSignatureLevel === 'GOVCA'}
+            typeName={doc.documentType.name}
+            available={!!govca.data?.enabled}
+            level={level}
+            onChange={setLevel}
+          />
           <section className="panel panel-pad">
             <h2>Email to signers</h2>
             <div style={{ marginTop: 14 }}>
@@ -948,3 +958,35 @@ function clamp(v: number, lo: number, hi: number) {
   return Math.min(hi, Math.max(lo, v));
 }
 
+/** Ruliba's own seal, or the national level (GovCA) when it is switched on or the document type requires it. */
+function SignatureLevelPanel({ required, typeName, available, level, onChange }: { required: boolean; typeName: string; available: boolean; level: 'PLATFORM' | 'GOVCA'; onChange: (l: 'PLATFORM' | 'GOVCA') => void }) {
+  if (!required && !available) return null;
+  return (
+    <section className="panel panel-pad">
+      <h2>Signature level</h2>
+      {required && !available ? (
+        <p className="alert alert-warn" style={{ marginTop: 12 }}>
+          “{typeName}” documents need the national level (GovCA), which is not switched on yet. Ask the administrator before sending.
+        </p>
+      ) : required ? (
+        <p className="small" style={{ marginTop: 10 }}>
+          “{typeName}” documents are certified at the national level (GovCA). After the last signature, an administrator applies Ruliba's GovCA stamp; then everyone receives the signed copy.
+        </p>
+      ) : (
+        <div className="mode-cards" role="radiogroup" aria-label="Signature level" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+          {(
+            [
+              ['PLATFORM', 'Ruliba digital seal', 'Completed and sent to everyone as soon as the last person signs.'],
+              ['GOVCA', 'National level (GovCA)', "Certified with Ruliba's GovCA certificate. After the last signature an administrator applies the stamp, then everyone receives the copy."],
+            ] as const
+          ).map(([value, title, text]) => (
+            <button type="button" key={value} role="radio" aria-checked={level === value} className={`mode-card${level === value ? ' on' : ''}`} onClick={() => onChange(value)}>
+              <b>{title}</b>
+              <span className="small muted">{text}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}

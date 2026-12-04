@@ -17,6 +17,7 @@ import { ReportsPage } from './pages/Reports';
 import { TemplatesPage } from './pages/Templates';
 import { VerifyPage, VerifyPanel } from './pages/Verify';
 import { SigningPage } from './pages/settings/Signing';
+import { StampPage } from './pages/Stamp';
 import { StampsPage } from './pages/settings/Stamps';
 import { EmailPage } from './pages/settings/Email';
 import { SignFrame } from './pages/sign/SignPage';
@@ -60,7 +61,7 @@ function SettingsLayout() {
         {hasRole('ADMIN', 'AUDITOR', 'SENDER', 'APPROVER') && <NavLink to="/settings/approvals">Approvals</NavLink>}
         {admin && <NavLink to="/settings/stamps">Stamps</NavLink>}
         {admin && <NavLink to="/settings/email">Email</NavLink>}
-        {viewer && <NavLink to="/settings/signing">Digital seal</NavLink>}
+        {viewer && <NavLink to="/settings/signing">Digital seal and GovCA</NavLink>}
         {viewer && <NavLink to="/settings/activity">Activity log</NavLink>}
       </nav>
       <Outlet />
@@ -98,6 +99,7 @@ export function App() {
         <Route path="/templates" element={<TemplatesPage />} />
         <Route path="/reports" element={<RequireRole roles={VIEWERS}><ReportsPage /></RequireRole>} />
         <Route path="/contacts" element={<ContactsPage />} />
+        <Route path="/stamp" element={<RequireRole roles={['ADMIN']}><StampPage /></RequireRole>} />
         <Route path="/verify" element={<VerifyPage />} />
         <Route path="/settings" element={<SettingsLayout />}>
           <Route index element={<Navigate to="account" replace />} />

@@ -20,6 +20,7 @@ import { inspectPdf, PdfRejected } from '../pdf/inspect';
 import { ReferenceService } from '../reference/reference.service';
 import { assertSender, assertView } from './access';
 import { RoutingService } from './routing.service';
+import { GovcaService } from '../govca/govca.service';
 import { ApprovalsService } from './approvals.service';
 
 export interface UploadedFile {
@@ -57,6 +58,7 @@ export class DocumentsService {
     private readonly references: ReferenceService,
     private readonly routing: RoutingService,
     private readonly approvals: ApprovalsService,
+    private readonly govca: GovcaService,
   ) {
     this.db = dbs.db;
   }
@@ -173,7 +175,7 @@ export class DocumentsService {
     const byFilter: Record<ListFilter, SQL | undefined> = {
       all: undefined,
       waiting: waitingForMe,
-      progress: inArray(documents.status, ['IN_PROGRESS', 'PENDING_APPROVAL']),
+      progress: inArray(documents.status, ['IN_PROGRESS', 'PENDING_APPROVAL', 'AWAITING_STAMP']),
       completed: eq(documents.status, 'COMPLETED'),
       drafts: and(eq(documents.status, 'DRAFT'), mine),
       declined: eq(documents.status, 'DECLINED'),
@@ -237,7 +239,7 @@ export class DocumentsService {
     const all = await this.list(user, 'all');
     return {
       waiting: all.filter((d) => d.waitingForMe).length,
-      progress: all.filter((d) => d.status === 'IN_PROGRESS' || d.status === 'PENDING_APPROVAL').length,
+      progress: all.filter((d) => d.status === 'IN_PROGRESS' || d.status === 'PENDING_APPROVAL' || d.status === 'AWAITING_STAMP').length,
       completed: all.filter((d) => d.status === 'COMPLETED').length,
       drafts: all.filter((d) => d.status === 'DRAFT' && d.senderId === user.id).length,
     };
@@ -284,6 +286,10 @@ export class DocumentsService {
           ? (d.files.find((f) => f.kind === 'SEALED') ?? d.files.find((f) => f.kind === 'SIGNED'))
           : d.files.find((f) => f.kind === kind.toUpperCase());
     if (!want) throw new NotFoundException('That file does not exist for this document.');
+    // Until the national stamp is applied, the finished files are not final and nobody gets them.
+    if (d.status === 'AWAITING_STAMP' && ['SIGNED', 'CERTIFICATE'].includes(want.kind)) {
+      throw new ConflictException('This document is waiting for the national stamp (GovCA). The signed copy is available once it is stamped.');
+    }
     const data = await this.storage.get(want.storageKey, want.wrappedKey);
     if (sha256Hex(data) !== want.sha256) throw new ConflictException('This file does not match its recorded fingerprint. Tell the IT office.');
     await this.audit.record({ type: 'document.file_opened', meta, actor: user, documentId: id, docSha256: want.sha256, details: { kind: want.kind } });
@@ -396,7 +402,7 @@ export class DocumentsService {
   async send(
     user: AuthUser,
     id: string,
-    input: { emailSubject?: string | null; emailMessage?: string | null; expiresInDays: number; reminderEveryDays?: number | null },
+    input: { emailSubject?: string | null; emailMessage?: string | null; expiresInDays: number; reminderEveryDays?: number | null; signatureLevel?: 'PLATFORM' | 'GOVCA' },
     meta: RequestMeta,
   ) {
     const doc = await this.draftFor(user, id);
@@ -405,6 +411,15 @@ export class DocumentsService {
     const missing = signers.filter((s) => !doc.fields.some((f) => f.recipientId === s.id && (f.type === 'SIGNATURE' || f.type === 'INITIALS')));
     if (missing.length) throw new BadRequestException(`Place a signature field for ${missing.map((m) => m.fullName).join(', ')}.`);
     if (!doc.documentType.eSignAllowed) throw new BadRequestException('This document type may not be signed electronically.');
+    // The national level is used when the sender chooses it or the document type requires it.
+    const signatureLevel = input.signatureLevel === 'GOVCA' || doc.documentType.minSignatureLevel === 'GOVCA' ? 'GOVCA' : 'PLATFORM';
+    if (signatureLevel === 'GOVCA' && !(await this.govca.isEnabled())) {
+      throw new BadRequestException(
+        doc.documentType.minSignatureLevel === 'GOVCA'
+          ? `"${doc.documentType.name}" documents need the national signature level (GovCA), which is not switched on yet. Ask the administrator.`
+          : 'The national signature level (GovCA) is not switched on.',
+      );
+    }
 
     const prepared = doc.files.find((f) => f.kind === 'CONVERTED') ?? doc.files.find((f) => f.kind === 'ORIGINAL')!;
     const data = await this.storage.get(prepared.storageKey, prepared.wrappedKey);
@@ -438,6 +453,7 @@ export class DocumentsService {
           sentAt: new Date(),
           expiresAt,
           reminderEveryDays: input.reminderEveryDays ?? null,
+          signatureLevel,
           emailSubject: input.emailSubject ?? doc.emailSubject,
           emailMessage: input.emailMessage ?? doc.emailMessage,
         })
@@ -455,6 +471,7 @@ export class DocumentsService {
             approvers: approval?.steps.map((s) => `${s.label}: ${s.approverName}`) ?? [],
             expiresAt: expiresAt.toISOString(),
             routingMode: doc.routingMode,
+            signatureLevel,
             recipients: doc.recipients.map((r) => ({ id: r.id, name: r.fullName, email: r.email, role: r.role, step: r.stepOrder, internal: !r.isExternal })),
             fields: doc.fields.length,
           },

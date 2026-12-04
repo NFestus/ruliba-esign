@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
 
 /**
@@ -84,6 +86,12 @@ const schema = z.object({
    * DigiCert's is free and trusted by Adobe Reader. "off" = no timestamp (tests, offline development).
    */
   TSA_URL: z.union([z.literal('off'), z.string().url()]).default('http://timestamp.digicert.com'),
+
+  /**
+   * National level (RISA GovCA SDK): where the SDK keeps its revocation-list cache and temporary files.
+   * The API container's file system is read-only apart from /tmp, so the default is there.
+   */
+  GOVCA_WORK_DIR: z.string().default(join(tmpdir(), 'risa-pki')),
 
   /** Independent mailbox (ideally outside IT's control, e.g. the MD or the auditor) for the daily audit-log fingerprint. */
   AUDIT_ANCHOR_EMAIL: z.string().email().optional(),

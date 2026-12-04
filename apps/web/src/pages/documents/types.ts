@@ -73,7 +73,8 @@ export interface DocumentDetail {
   createdAt: string;
   updatedAt: string;
   isSender: boolean;
-  documentType: { code: string; name: string; requiresApproval: boolean };
+  documentType: { code: string; name: string; requiresApproval: boolean; minSignatureLevel?: 'PLATFORM' | 'GOVCA' };
+  signatureLevel: 'PLATFORM' | 'GOVCA';
   department: { code: string; name: string };
   sender: { id: string; fullName: string; email: string };
   recipients: Recipient[];

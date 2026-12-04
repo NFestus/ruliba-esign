@@ -37,6 +37,8 @@ import { FoldersController } from './folders/folders.controller';
 import { TestEmailController } from './email/test-email.controller';
 import { SigningController } from './signing/signing.controller';
 import { SigningService } from './signing/signing.service';
+import { GovcaController } from './govca/govca.controller';
+import { GovcaService } from './govca/govca.service';
 
 @Global()
 @Module({
@@ -53,7 +55,7 @@ export class CoreModule {}
     // General limit per client IP; sign-in routes have their own stricter limit.
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: Number(process.env.API_RATE_LIMIT ?? 300) }]),
   ],
-  controllers: [HealthController, AuthController, UsersController, SetupController, AuditController, DocumentsController, ContactsController, MySignatureController, SigningController, TemplatesController, NotificationsController, VerifyController, ReportsController, StampsController, FoldersController, TestEmailController],
+  controllers: [HealthController, AuthController, UsersController, SetupController, AuditController, DocumentsController, ContactsController, MySignatureController, SigningController, TemplatesController, NotificationsController, VerifyController, ReportsController, StampsController, FoldersController, TestEmailController, GovcaController],
   providers: [
     AuthService,
     UsersService,
@@ -63,6 +65,7 @@ export class CoreModule {}
     TemplatesService,
     JobsService,
     FinalizerService,
+    GovcaService,
     SigningService,
     ScannerService,
     ConverterService,

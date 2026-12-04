@@ -123,6 +123,8 @@ export const sendDocumentSchema = z.object({
   expiresInDays: z.number().int().min(1).max(180).default(30),
   /** Email a reminder to anyone who has not signed after this many days (null = no reminders). */
   reminderEveryDays: z.number().int().min(1).max(30).nullable().default(3),
+  /** PLATFORM = Ruliba's own seal; GOVCA = Ruliba's national (RISA GovCA) stamp, when switched on. */
+  signatureLevel: z.enum(['PLATFORM', 'GOVCA']).default('PLATFORM'),
 });
 
 export const approveSchema = z.object({ comment: z.string().trim().max(500).nullable().optional() });

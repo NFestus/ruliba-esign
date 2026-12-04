@@ -33,7 +33,7 @@ export function DocumentViewPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { user } = useAuth();
+  const { user, hasRole } = useAuth();
   const q = useQuery({ queryKey: ['document', id], queryFn: () => api<DocumentDetail>(`/documents/${id}`) });
   const [voiding, setVoiding] = useState(false);
   const [reason, setReason] = useState('');
@@ -86,8 +86,10 @@ export function DocumentViewPage() {
 
   const me = d.recipients.find((r) => r.role === 'SIGNER' && (r.userId === user?.id || r.email === user?.email));
   const myTurn = d.status === 'IN_PROGRESS' && me && ['SENT', 'VIEWED'].includes(me.status);
-  const signed = d.purgedAt ? undefined : (d.files.find((f) => f.kind === 'SEALED') ?? d.files.find((f) => f.kind === 'SIGNED'));
-  const certificate = d.purgedAt ? undefined : d.files.find((f) => f.kind === 'CERTIFICATE');
+  // While a national-level document waits for the GovCA stamp, its files are not final and cannot be downloaded.
+  const final = !d.purgedAt && d.status !== 'AWAITING_STAMP';
+  const signed = final ? (d.files.find((f) => f.kind === 'SEALED') ?? d.files.find((f) => f.kind === 'SIGNED')) : undefined;
+  const certificate = final ? d.files.find((f) => f.kind === 'CERTIFICATE') : undefined;
   const signers = d.recipients.filter((r) => r.role === 'SIGNER');
   const approvers = d.recipients.filter((r) => r.role === 'APPROVER');
   const myApproval = d.status === 'PENDING_APPROVAL' && approvers.find((r) => r.userId === user?.id && ['SENT', 'VIEWED'].includes(r.status));
@@ -98,6 +100,12 @@ export function DocumentViewPage() {
   return (
     <div className="doc-view">
       {notice && <div className="alert alert-ok" role="status">{notice}</div>}
+      {d.status === 'AWAITING_STAMP' && (
+        <div className="alert alert-info" role="status">
+          Everyone has signed. This document is at the national level (GovCA): it is complete once an administrator applies Ruliba's GovCA stamp. Everyone then receives the signed copy by
+          email.{hasRole('ADMIN') && (<> <Link to="/stamp">Stamp it now</Link></>)}
+        </div>
+      )}
       <ErrorBox error={voidM.error ?? resendM.error ?? deleteM.error} />
       {myApproval && (
         <div className="alert alert-warn approval-ask">

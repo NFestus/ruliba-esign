@@ -5,6 +5,7 @@ export const DOC_STATUS: Record<string, { label: string; tone: 'ok' | 'warn' | '
   PENDING_APPROVAL: { label: 'Awaiting approval', tone: 'info' },
   IN_PROGRESS: { label: 'In progress', tone: 'info' },
   COMPLETED: { label: 'Completed', tone: 'ok' },
+  AWAITING_STAMP: { label: 'Waiting for the national stamp', tone: 'info' },
   DECLINED: { label: 'Declined', tone: 'danger' },
   VOIDED: { label: 'Cancelled', tone: 'off' },
   EXPIRED: { label: 'Expired', tone: 'warn' },

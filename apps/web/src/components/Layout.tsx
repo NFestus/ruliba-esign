@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth';
 import { applyTheme, Theme, useTheme } from '../theme';
-import { IconChart, IconCheck, IconFile, IconGear, IconGrid, IconMoon, IconPeople, IconSun, IconTemplate } from './icons';
+import { IconChart, IconCheck, IconFile, IconGear, IconGrid, IconMoon, IconPeople, IconShield, IconSun, IconTemplate } from './icons';
+import { useGovcaStatus } from '../pages/settings/Govca';
 import { NotificationBell } from './Notifications';
 import { useInstall } from '../install';
 import { Dialog } from './ui';
@@ -20,6 +21,8 @@ const today = () => new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'nu
 
 export function Layout() {
   const { user, logout, hasRole } = useAuth();
+  // Administrators hold the national (GovCA) stamp: show what waits for it.
+  const govca = useGovcaStatus(!!user && user.roles.includes('ADMIN'));
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
   const install = useInstall();
@@ -58,6 +61,11 @@ export function Layout() {
           <NavLink to="/templates"><IconTemplate /> Templates</NavLink>
           <NavLink to="/contacts"><IconPeople /> Contacts</NavLink>
           {hasRole('ADMIN', 'AUDITOR') && <NavLink to="/reports"><IconChart /> Reports</NavLink>}
+          {hasRole('ADMIN') && !!govca.data?.certificate && (
+            <NavLink to="/stamp">
+              <IconShield /> To stamp{govca.data.waiting ? <span className="nav-count">{govca.data.waiting}</span> : null}
+            </NavLink>
+          )}
           <NavLink to="/settings"><IconGear /> Settings</NavLink>
         </nav>
         <div className="nav-label">Elsewhere</div>

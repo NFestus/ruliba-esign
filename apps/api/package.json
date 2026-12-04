@@ -23,6 +23,8 @@
     "@nestjs/platform-express": "~11.2.8",
     "@nestjs/throttler": "~6.4.0",
     "@node-rs/argon2": "~2.0.2",
+    "@risa/pki-signing": "^1.1.2",
+    "@risa/pki-signing-engine": "^1.1.2",
     "@ruliba/shared": "*",
     "@signpdf/placeholder-pdf-lib": "~4.0.0",
     "@signpdf/utils": "~4.0.0",

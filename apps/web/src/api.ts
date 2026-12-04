@@ -138,8 +138,8 @@ export async function apiBytes(path: string): Promise<ArrayBuffer> {
 }
 
 /** Multipart upload (document files). */
-export async function apiUpload<T>(path: string, form: FormData): Promise<T> {
-  const go = () => fetch(`/api${path}`, { method: 'POST', body: form, headers: accessToken ? { authorization: `Bearer ${accessToken}` } : {}, credentials: 'same-origin' });
+export async function apiUpload<T>(path: string, form: FormData, method: 'POST' | 'PUT' = 'POST'): Promise<T> {
+  const go = () => fetch(`/api${path}`, { method, body: form, headers: accessToken ? { authorization: `Bearer ${accessToken}` } : {}, credentials: 'same-origin' });
   let res = await go();
   if (res.status === 401 && accessToken && activeSinceRenewal() && (await refreshSession())) res = await go();
   return parse(res);
