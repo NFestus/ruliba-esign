@@ -150,6 +150,8 @@ export const completeSigningSchema = z.object({
       }),
     )
     .max(300),
+  /** Staff with a registered GovCA certificate: also add a personal GovCA digital signature once everyone has signed. */
+  govca: z.boolean().optional(),
 });
 export type CompleteSigningInput = z.infer<typeof completeSigningSchema>;
 

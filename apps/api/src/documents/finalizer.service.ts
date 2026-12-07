@@ -127,6 +127,9 @@ export class FinalizerService {
                   ...((d as { stamps?: { name: string; sha256: string }[] }).stamps ?? []).map((st) => ({ label: 'Stamp applied', value: `${st.name} (image fingerprint ${st.sha256.slice(0, 16)})` })),
                   { label: 'IP address', value: signed?.ip ?? 'n/a' },
                   { label: 'Device', value: (signed?.userAgent ?? 'n/a').slice(0, 160) },
+                  ...(r.govcaRequestedAt
+                    ? [{ label: 'GovCA digital signature', value: 'chosen by this signer, to be added to this file after everyone signed. Whether it was added shows in the PDF signature panel and the activity log.' }]
+                    : []),
                 ]
               : [],
         };
@@ -222,18 +225,12 @@ export class FinalizerService {
         pageCount: null,
         wrappedKey: certStored.wrappedKey,
       });
-      await tx.update(documents).set({ status: 'COMPLETED', completedAt }).where(eq(documents.id, documentId));
-      await this.audit.record(
-        {
-          type: 'document.completed',
-          documentId,
-          docSha256: sha,
+      await tx.update(documents).set({ completedAt }).where(eq(documents.id, documentId));
+      outbox.push(
+        ...(await this.completeOrWait(tx, doc, { id: file.id, size: signed.length, sha }, {
           details: { signedFileSha256: sha, certificateSha256: sha256Hex(cert), preparedSha256: prepared.sha256, signers: signers.length, fieldsStamped: stamp.length, sealCertificate: certificateFingerprint, trustedTimestamp: timestampedAt?.toISOString() ?? null },
-        },
-        tx,
+        })),
       );
-
-      outbox.push(...this.completedMails(doc, file.id, signed.length, sha));
       return true;
     });
     for (const m of outbox) await this.email.enqueue(m);
@@ -313,14 +310,10 @@ export class FinalizerService {
           .returning({ id: documentFiles.id });
         // The stamped certificate replaces the unstamped one (its fingerprint is kept in the audit entry).
         await tx.update(documentFiles).set({ storageKey: certKey, wrappedKey: certStored.wrappedKey, sizeBytes: stampedCert.document.length, sha256: certSha }).where(eq(documentFiles.id, cert.id));
-        await tx.update(documents).set({ status: 'COMPLETED' }).where(eq(documents.id, documentId));
-        await this.audit.record(
-          {
-            type: 'document.completed',
+        outbox.push(
+          ...(await this.completeOrWait(tx, doc, { id: file.id, size: stampedDoc.document.length, sha }, {
             meta,
             actor: by,
-            documentId,
-            docSha256: sha,
             details: {
               level: 'GOVCA',
               signedFileSha256: sha,
@@ -334,17 +327,142 @@ export class FinalizerService {
               trustedTimestamp: stampedDoc.signingTime,
               stampedBy: by.name,
             },
-          },
-          tx,
+          })),
         );
-        outbox.push(...this.completedMails(doc, file.id, stampedDoc.document.length, sha));
       });
     } catch (e) {
       await Promise.allSettled([this.storage.remove(sealedKey), this.storage.remove(certKey)]);
       throw e;
     }
     for (const m of outbox) await this.email.enqueue(m);
-    this.log.log(`Document ${documentId} stamped (GovCA) and completed`);
+    this.log.log(`Document ${documentId} stamped (GovCA)`);
+  }
+
+  /**
+   * The signed copy is sealed (or stamped). If any staff signer chose to add a personal GovCA signature,
+   * the document waits for them (AWAITING_SIGNATURES) and they are asked by email; otherwise it is
+   * completed and everyone receives the copy. Returns the emails to send after the transaction.
+   */
+  private async completeOrWait(
+    tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+    doc: Doc,
+    file: { id: string; size: number; sha: string },
+    entry: { meta?: RequestMeta; actor?: { id: string; email: string; name: string }; details: Record<string, unknown> },
+  ): Promise<OutgoingMail[]> {
+    const pending = doc.recipients.filter((r) => r.role === 'SIGNER' && r.govcaRequestedAt && !r.govcaSignedAt && !r.govcaWaivedAt);
+    if (!pending.length) {
+      await tx.update(documents).set({ status: 'COMPLETED' }).where(eq(documents.id, doc.id));
+      await this.audit.record({ type: 'document.completed', meta: entry.meta, actor: entry.actor, documentId: doc.id, docSha256: file.sha, details: entry.details }, tx);
+      return this.completedMails(doc, file.id, file.size, file.sha);
+    }
+    await tx.update(documents).set({ status: 'AWAITING_SIGNATURES' }).where(eq(documents.id, doc.id));
+    await this.audit.record(
+      { type: 'document.awaiting_govca_signatures', meta: entry.meta, actor: entry.actor, documentId: doc.id, docSha256: file.sha, details: { ...entry.details, waitingFor: pending.map((r) => r.fullName) } },
+      tx,
+    );
+    return pending.map((r) => ({
+      to: r.email,
+      userId: r.userId ?? undefined,
+      documentId: doc.id,
+      template: 'govca-sign-request' as const,
+      subject: `Add your GovCA digital signature: ${doc.title}`,
+      data: { name: r.fullName, title: doc.title, reference: doc.referenceNo ?? '', link: `${this.config.APP_URL}/documents/${doc.id}` },
+    }));
+  }
+
+  /**
+   * Adds one signer's personal GovCA signature to the sealed copy. The document row is locked while the
+   * signature is made, so two people signing at once each sign the latest file in turn.
+   */
+  async applyPersonalSignature(
+    documentId: string,
+    by: { id: string; email: string; name: string },
+    sign: (pdf: Buffer) => Promise<GovcaStampResult>,
+    certificate: { fingerprint: string; holder: string },
+    meta: RequestMeta,
+  ): Promise<{ completed: boolean }> {
+    const outbox: OutgoingMail[] = [];
+    let oldKey: string | null = null;
+    let newKey: string | null = null;
+    let completed = false;
+    try {
+      await this.db.transaction(async (tx) => {
+        const locked = await tx.execute<{ status: string }>(sql`select status from documents where id = ${documentId} for update`);
+        if (locked.rows[0]?.status !== 'AWAITING_SIGNATURES') throw new StampConflict('This document is not waiting for GovCA digital signatures.');
+        const doc = (await this.loadDoc(tx, documentId))!;
+        const me = doc.recipients.find((r) => r.role === 'SIGNER' && r.userId === by.id && r.govcaRequestedAt && !r.govcaSignedAt && !r.govcaWaivedAt);
+        if (!me) throw new StampConflict('Your GovCA digital signature is not expected on this document (already added, or no longer needed).');
+        const sealed = doc.files.find((f) => f.kind === 'SEALED');
+        if (!sealed) throw new Error(`Document ${documentId} has no sealed copy`);
+        const pdf = await this.storage.get(sealed.storageKey, sealed.wrappedKey);
+        if (sha256Hex(pdf) !== sealed.sha256) throw new Error(`Sealed copy of ${documentId} does not match its fingerprint`);
+
+        const result = await sign(pdf);
+        const sha = sha256Hex(result.document);
+        newKey = this.storage.newKey(`documents/${documentId}`);
+        const stored = await this.storage.put(newKey, result.document);
+        oldKey = sealed.storageKey;
+        await tx.update(documentFiles).set({ storageKey: newKey, wrappedKey: stored.wrappedKey, sizeBytes: result.document.length, sha256: sha }).where(eq(documentFiles.id, sealed.id));
+        const now = new Date();
+        await tx.update(recipients).set({ govcaSignedAt: now }).where(eq(recipients.id, me.id));
+        me.govcaSignedAt = now;
+        await this.audit.record(
+          {
+            type: 'recipient.govca_signed',
+            meta,
+            actor: by,
+            documentId,
+            recipientId: me.id,
+            docSha256: sha,
+            details: { previousFileSha256: sealed.sha256, signedFileSha256: sha, certificate: certificate.fingerprint, holder: certificate.holder, padesLevel: result.padesLevel, timestampSource: result.timestampSource, trustedTimestamp: result.signingTime },
+          },
+          tx,
+        );
+        const mails = await this.completeOrWait(tx, doc, { id: sealed.id, size: result.document.length, sha }, { meta, actor: by, details: { signedFileSha256: sha, personalGovcaSignatures: this.govcaSummary(doc) } });
+        completed = mails.some((m) => m.template === 'document-completed');
+        outbox.push(...mails.filter((m) => m.template === 'document-completed'));
+      });
+    } catch (e) {
+      if (newKey) await this.storage.remove(newKey).catch(() => undefined);
+      throw e;
+    }
+    if (oldKey) await this.storage.remove(oldKey).catch(() => undefined); // the earlier version is superseded
+    for (const m of outbox) await this.email.enqueue(m);
+    return { completed };
+  }
+
+  /** The sender or an administrator completes the document without one signer's GovCA signature. */
+  async waivePersonalSignature(documentId: string, recipientId: string, by: { id: string; email: string; name: string; roles: string[] }, meta: RequestMeta) {
+    const outbox: OutgoingMail[] = [];
+    await this.db.transaction(async (tx) => {
+      const locked = await tx.execute<{ status: string }>(sql`select status from documents where id = ${documentId} for update`);
+      if (locked.rows[0]?.status !== 'AWAITING_SIGNATURES') throw new StampConflict('This document is not waiting for GovCA digital signatures.');
+      const doc = (await this.loadDoc(tx, documentId))!;
+      if (doc.senderId !== by.id && !by.roles.includes('ADMIN')) throw new WaiveForbidden();
+      const r = doc.recipients.find((x) => x.id === recipientId && x.govcaRequestedAt && !x.govcaSignedAt && !x.govcaWaivedAt);
+      if (!r) throw new StampConflict('That GovCA signature is no longer awaited.');
+      const now = new Date();
+      await tx.update(recipients).set({ govcaWaivedAt: now }).where(eq(recipients.id, r.id));
+      r.govcaWaivedAt = now;
+      await this.audit.record({ type: 'recipient.govca_waived', meta, actor: by, documentId, recipientId: r.id, details: { signer: r.fullName } }, tx);
+      const sealed = doc.files.find((f) => f.kind === 'SEALED')!;
+      const mails = await this.completeOrWait(tx, doc, { id: sealed.id, size: sealed.sizeBytes, sha: sealed.sha256 }, { meta, actor: by, details: { signedFileSha256: sealed.sha256, personalGovcaSignatures: this.govcaSummary(doc) } });
+      outbox.push(...mails.filter((m) => m.template === 'document-completed'));
+    });
+    for (const m of outbox) await this.email.enqueue(m);
+  }
+
+  private govcaSummary(doc: Doc) {
+    return doc.recipients
+      .filter((r) => r.govcaRequestedAt)
+      .map((r) => ({ signer: r.fullName, added: !!r.govcaSignedAt, completedWithout: !!r.govcaWaivedAt }));
+  }
+
+  private loadDoc(tx: Parameters<Parameters<Database['transaction']>[0]>[0], documentId: string) {
+    return tx.query.documents.findFirst({
+      where: eq(documents.id, documentId),
+      with: { recipients: { orderBy: [asc(recipients.stepOrder)] }, files: true, sender: { columns: { id: true, fullName: true, email: true } } },
+    });
   }
 
   /** Documents where everyone has signed but no signed copy was made (e.g. the server stopped mid-way). */
@@ -362,3 +480,15 @@ export class FinalizerService {
 
 /** The document is no longer waiting for the national stamp (already stamped, or never was). */
 export class StampConflict extends Error {}
+
+/** Only the sender or an administrator may complete a document without someone's GovCA signature. */
+export class WaiveForbidden extends Error {}
+
+type Doc = {
+  id: string;
+  title: string;
+  referenceNo: string | null;
+  senderId: string;
+  recipients: { id: string; role: string; email: string; fullName: string; userId: string | null; govcaRequestedAt: Date | null; govcaSignedAt: Date | null; govcaWaivedAt: Date | null }[];
+  sender: { id: string; fullName: string; email: string };
+};

@@ -1410,6 +1410,66 @@ paths:
       responses:
         '200':
           description: List
+  /govca/my-certificate:
+    get:
+      summary: "The signed-in person's own GovCA (individual) certificate, if registered."
+      responses:
+        '200':
+          description: '{ software, certificate | null }'
+    put:
+      summary: 'Register or replace your individual GovCA certificate (multipart: file, password). GovCA checks it; the password is not stored. Organisation certificates are refused here.'
+      responses:
+        '200':
+          description: '{ software, certificate }'
+        '400':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
+    delete:
+      summary: 'Remove your GovCA certificate from eSign.'
+      responses:
+        '200':
+          description: '{ software, certificate: null }'
+  /govca/documents/{id}/sign:
+    post:
+      summary: 'Add your personal GovCA signature ({ password }) to a document waiting for it (AWAITING_SIGNATURES), when you chose it while signing. Completes the document when it was the last one.'
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: '{ completed }'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+  /govca/documents/{id}/recipients/{recipientId}/complete-without:
+    post:
+      summary: "Sender or administrator: complete the document without this signer's awaited GovCA signature (recorded in the activity log)."
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: recipientId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: '{ ok: true }'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
   /govca/stamp:
     post:
       summary: 'Administrators: stamp documents ({ documentIds, password }). Each document succeeds or fails on its own; a wrong password stamps nothing (400).'

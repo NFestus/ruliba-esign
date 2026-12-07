@@ -35,7 +35,7 @@ export class ReportsController {
     const [totals] = await q<{ sent: number; completed: number; in_progress: number; declined: number; cancelled: number; expired: number; avg_hours: number | null; median_hours: number | null }>(sql`
       select count(*)::int sent,
         count(*) filter (where d.status = 'COMPLETED')::int completed,
-        count(*) filter (where d.status in ('IN_PROGRESS','PENDING_APPROVAL','AWAITING_STAMP'))::int in_progress,
+        count(*) filter (where d.status in ('IN_PROGRESS','PENDING_APPROVAL','AWAITING_STAMP','AWAITING_SIGNATURES'))::int in_progress,
         count(*) filter (where d.status = 'DECLINED')::int declined,
         count(*) filter (where d.status = 'VOIDED')::int cancelled,
         count(*) filter (where d.status = 'EXPIRED')::int expired,

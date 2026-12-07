@@ -524,3 +524,4 @@ fieldset.role-set legend { padding: 0 6px; font: 600 14px/1 var(--font-head); }
   .govca-steps li + li::before { display: none; }
 }
 .nav-count { margin-left: auto; background: var(--ember); color: #fff; border-radius: 999px; font-size: 11.5px; font-weight: 700; padding: 1px 8px; }
+.govca-choice { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 46ch; }

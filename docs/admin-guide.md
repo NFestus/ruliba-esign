@@ -118,7 +118,11 @@ Documents at the national level are certified with Ruliba's **organisation certi
 
 **Stamping.** When everyone has signed a national-level document, it shows **Waiting for the national stamp** and every administrator gets an email. Open **To stamp** in the menu, tick the documents, type the certificate password and press **Stamp**. Each document is certified (the signed copy and its certificate of completion), marked completed, and everyone receives the signed copy. Until then nobody can download it. A wrong password stamps nothing and is recorded in the activity log.
 
-Ask RISA (pki@risa.gov.rw) for a **test** organisation certificate to try this before using the real one. RISA requires the system to be hosted in Rwanda.
+**Personal GovCA certificates (optional, each person's choice).** Staff who hold their own (individual) GovCA certificate can add it under **Settings → My signature → My GovCA certificate** (file and password; GovCA checks it; the password is not kept). Then, on any document, at the national level or not, they can tick **Also add my GovCA digital signature** when they finish signing. Staff without a certificate, and anyone who does not tick it, sign exactly as before.
+
+Because a digital signature must go on the finished file, the document then shows **Waiting for GovCA signatures** once everyone has signed (after the Ruliba seal, or after the national stamp). Each person who chose it gets an email, opens the document and presses **Add my GovCA signature** with their certificate password. When the last one has added theirs, the document completes and everyone receives the copy. If someone cannot (away, lost password), the sender or an administrator can press **Complete without it** next to their name: their drawn signature stays, and the activity log records it.
+
+Ask RISA (pki@risa.gov.rw) for a **test** organisation certificate and a **test** individual certificate to try this before using real ones. RISA requires the system to be hosted in Rwanda.
 
 ## 7. Activity log
 

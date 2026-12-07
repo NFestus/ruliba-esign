@@ -46,6 +46,8 @@ export const documentStatusEnum = pgEnum('document_status', [
   'COMPLETED',
   // National level (GovCA): everyone has signed; waiting for a person to apply Ruliba's GovCA stamp.
   'AWAITING_STAMP',
+  // Finished and sealed; waiting for staff who chose to add their personal GovCA digital signature.
+  'AWAITING_SIGNATURES',
   'DECLINED',
   'VOIDED',
   'EXPIRED',
@@ -484,6 +486,11 @@ export const recipients = pgTable(
     completedAt: ts('completed_at'),
     declinedAt: ts('declined_at'),
     declineReason: text('decline_reason'),
+    // Personal GovCA digital signature (staff with a registered GovCA certificate, their choice when signing).
+    // Added to the finished file once everyone has signed; or waived by the sender or an administrator.
+    govcaRequestedAt: ts('govca_requested_at'),
+    govcaSignedAt: ts('govca_signed_at'),
+    govcaWaivedAt: ts('govca_waived_at'),
     lastReminderAt: ts('last_reminder_at'),
     createdAt: createdAt(),
   },

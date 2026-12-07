@@ -96,7 +96,7 @@ These need a person, a contract or production access, and were not possible whil
 
 1. **A seal certificate from a recognised provider** (on Adobe's trust list, or a licensed Rwandan CA), so people outside Ruliba see the seal as trusted without installing anything. Trusted timestamps and long-term validation data are already in every seal (since 25 November 2026).
    Before the timestamp authority's certificates expire (today's DigiCert chain runs to 2031–2037; plan for 2030), add an archive timestamp (PAdES B-LTA) to stored documents to renew the evidence.
-2. **GovCA personal certificates** for staff who hold their own (the organisation stamp is built: admin guide 6a). Needs a design for signing after the document is finished, since certification must be the first signature.
+2. **GovCA, real certificates:** the organisation stamp and optional personal GovCA signatures are built (admin guide 6a) but tested only with a stand-in for RISA's SDK. Test with RISA's test certificates before using real ones.
 3. **Point-in-time database recovery** (pgBackRest with WAL archiving), on top of nightly backups.
 4. **SMS one-time codes** for outside signers without reliable email.
 5. **Archive search** across completed documents by supplier, value range and reference (the list search covers title, supplier and reference today).

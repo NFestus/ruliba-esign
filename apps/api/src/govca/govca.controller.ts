@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post, Put, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
@@ -11,6 +11,7 @@ import { GovcaService } from './govca.service';
 const PASSWORD_LIMIT = { default: { limit: Number(process.env.AUTH_RATE_LIMIT ?? 10), ttl: 60_000 } };
 
 const enabledSchema = z.object({ enabled: z.boolean() });
+const personalSignSchema = z.object({ password: z.string().min(1, 'Enter your certificate password.').max(200) });
 const stampSchema = z.object({
   documentIds: z.array(z.string().uuid()).min(1, 'Choose at least one document.').max(50, 'Stamp at most 50 documents at a time.'),
   password: z.string().min(1, 'Enter the certificate password.').max(200),
@@ -48,6 +49,41 @@ export class GovcaController {
   @Get('waiting')
   waiting() {
     return this.govca.waiting();
+  }
+
+  // ───── Personal certificates (any staff member, for themselves) ─────
+
+  @Get('my-certificate')
+  myCertificate(@CurrentUser() user: AuthUser) {
+    return this.govca.myCertificate(user);
+  }
+
+  /** Multipart: file = the person's own .pfx/.p12, password (used once, never stored). */
+  @Throttle(PASSWORD_LIMIT)
+  @Put('my-certificate')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 100_000, files: 1, fields: 2 } }))
+  addMyCertificate(@UploadedFile() file: { buffer: Buffer } | undefined, @Body() body: { password?: string }, @CurrentUser() user: AuthUser, @Meta() meta: RequestMeta) {
+    return this.govca.addMyCertificate(file?.buffer, body.password ?? '', user, meta);
+  }
+
+  @Delete('my-certificate')
+  removeMyCertificate(@CurrentUser() user: AuthUser, @Meta() meta: RequestMeta) {
+    return this.govca.removeMyCertificate(user, meta);
+  }
+
+  /** Adds the signed-in person's GovCA signature to a finished document waiting for it. */
+  @Throttle(PASSWORD_LIMIT)
+  @Post('documents/:id/sign')
+  @HttpCode(200)
+  signDocument(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(personalSignSchema)) body: z.infer<typeof personalSignSchema>, @CurrentUser() user: AuthUser, @Meta() meta: RequestMeta) {
+    return this.govca.signAsMe(id, body.password, user, meta);
+  }
+
+  /** The sender or an administrator completes the document without this signer's GovCA signature. */
+  @Post('documents/:id/recipients/:recipientId/complete-without')
+  @HttpCode(200)
+  completeWithout(@Param('id', ParseUUIDPipe) id: string, @Param('recipientId', ParseUUIDPipe) rid: string, @CurrentUser() user: AuthUser, @Meta() meta: RequestMeta) {
+    return this.govca.waive(id, rid, user, meta);
   }
 
   @Roles('ADMIN')

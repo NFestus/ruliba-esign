@@ -78,6 +78,13 @@
       "when": 1796390641496,
       "tag": "0010_govca_stamp",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796627390270,
+      "tag": "0011_govca_personal",
+      "breakpoints": true
     }
   ]
 }

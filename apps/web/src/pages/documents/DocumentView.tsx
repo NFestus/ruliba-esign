@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, apiBytes } from '../../api';
 import { useAuth } from '../../auth';
-import { Dialog, ErrorBox, Field, formatDate } from '../../components/ui';
+import { Dialog, ErrorBox, Field, formatDate, PasswordField } from '../../components/ui';
 import { eventLabel, FILE_LABEL, RECIPIENT_STATUS, SIGNER_COLOURS } from '../../labels';
 import { StatusBadge } from './DocumentTable';
 import { FolderSelect } from '../../components/Folders';
@@ -53,6 +53,11 @@ export function DocumentViewPage() {
       refresh();
     },
   });
+  const [govcaSigning, setGovcaSigning] = useState(false);
+  const waiveM = useMutation({
+    mutationFn: (rid: string) => api(`/govca/documents/${id}/recipients/${rid}/complete-without`, { body: {} }),
+    onSuccess: () => refresh(),
+  });
   const resendM = useMutation({
     mutationFn: (rid: string) => api(`/documents/${id}/recipients/${rid}/resend`, { body: {} }),
     onSuccess: (_d, rid) => {
@@ -87,7 +92,8 @@ export function DocumentViewPage() {
   const me = d.recipients.find((r) => r.role === 'SIGNER' && (r.userId === user?.id || r.email === user?.email));
   const myTurn = d.status === 'IN_PROGRESS' && me && ['SENT', 'VIEWED'].includes(me.status);
   // While a national-level document waits for the GovCA stamp, its files are not final and cannot be downloaded.
-  const final = !d.purgedAt && d.status !== 'AWAITING_STAMP';
+  const final = !d.purgedAt && d.status !== 'AWAITING_STAMP' && d.status !== 'AWAITING_SIGNATURES';
+  const govcaPending = d.recipients.filter((r) => r.govcaRequestedAt && !r.govcaSignedAt && !r.govcaWaivedAt);
   const signed = final ? (d.files.find((f) => f.kind === 'SEALED') ?? d.files.find((f) => f.kind === 'SIGNED')) : undefined;
   const certificate = final ? d.files.find((f) => f.kind === 'CERTIFICATE') : undefined;
   const signers = d.recipients.filter((r) => r.role === 'SIGNER');
@@ -100,6 +106,21 @@ export function DocumentViewPage() {
   return (
     <div className="doc-view">
       {notice && <div className="alert alert-ok" role="status">{notice}</div>}
+      {d.status === 'AWAITING_SIGNATURES' && (
+        <div className="alert alert-info" role="status">
+          Everyone has signed. {govcaPending.map((r) => r.fullName).join(', ')} chose to add a GovCA digital signature; the document is complete, and sent to everyone, once
+          it is added.
+          {govcaPending.some((r) => r.userId === user?.id) && (
+            <div style={{ marginTop: 10 }}>
+              <button className="btn btn-primary" onClick={() => setGovcaSigning(true)}>
+                Add my GovCA signature
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {govcaSigning && <GovcaSignDialog documentId={d.id} onClose={() => setGovcaSigning(false)} onDone={() => { setGovcaSigning(false); refresh(); }} />}
+      <ErrorBox error={waiveM.error} />
       {d.status === 'AWAITING_STAMP' && (
         <div className="alert alert-info" role="status">
           Everyone has signed. This document is at the national level (GovCA): it is complete once an administrator applies Ruliba's GovCA stamp. Everyone then receives the signed copy by
@@ -238,6 +259,28 @@ export function DocumentViewPage() {
                       </>
                     )}
                   </div>
+                  {r.govcaRequestedAt && (
+                    <div className="small">
+                      GovCA signature:{' '}
+                      {r.govcaSignedAt ? (
+                        <span className="ok">added {formatDate(r.govcaSignedAt)}</span>
+                      ) : r.govcaWaivedAt ? (
+                        <span className="muted">document completed without it ({formatDate(r.govcaWaivedAt)})</span>
+                      ) : (
+                        <span>waiting for {r.userId === user?.id ? 'you' : r.fullName}</span>
+                      )}
+                      {d.status === 'AWAITING_SIGNATURES' && !r.govcaSignedAt && !r.govcaWaivedAt && (d.isSender || hasRole('ADMIN')) && (
+                        <button
+                          className="btn-link small"
+                          style={{ marginLeft: 8 }}
+                          disabled={waiveM.isPending}
+                          onClick={() => window.confirm(`Complete the document without ${r.fullName}'s GovCA signature? Their signature on the page stays; this is recorded in the activity log.`) && waiveM.mutate(r.id)}
+                        >
+                          Complete without it
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 {d.isSender && d.status === 'IN_PROGRESS' && ['SENT', 'VIEWED'].includes(r.status) && (
                   <button className="btn-link small" onClick={() => resendM.mutate(r.id)} disabled={resendM.isPending}>
@@ -381,5 +424,41 @@ export function DocumentViewPage() {
         </Dialog>
       )}
     </div>
+  );
+}
+
+/** The signed-in person types their GovCA certificate password to add their digital signature. */
+function GovcaSignDialog({ documentId, onClose, onDone }: { documentId: string; onClose: () => void; onDone: () => void }) {
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/govca/documents/${documentId}/sign`, { body: { password } });
+      onDone();
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog title="Add my GovCA signature" onClose={onClose}>
+      <form onSubmit={submit}>
+        <p className="small">Your GovCA digital signature is added to the finished document, with RISA's trusted timestamp. Type your certificate password; eSign does not keep it.</p>
+        <ErrorBox error={error} />
+        <PasswordField label="Certificate password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus />
+        <div className="row-end">
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn btn-primary" disabled={busy || !password}>
+            {busy ? 'Signing…' : 'Add my signature'}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }

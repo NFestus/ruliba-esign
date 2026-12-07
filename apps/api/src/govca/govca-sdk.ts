@@ -47,6 +47,8 @@ export interface GovcaSdk {
   check(pfx: Buffer, password: string): Promise<GovcaCertificateStatus>;
   /** Certifying (DocMDP) signature with an organisation certificate: must be the PDF's first signature. */
   certify(document: Buffer, pfx: Buffer, password: string, signerId: string): Promise<GovcaStampResult>;
+  /** Approval signature with a personal (individual) certificate, added after any existing signatures. */
+  sign(document: Buffer, pfx: Buffer, password: string, signerId: string): Promise<GovcaStampResult>;
 }
 
 /** A failure reported by the SDK, with RISA's stable code (WRONG_PASSWORD, CERTIFICATE_REVOKED, ...). */
@@ -67,6 +69,7 @@ type SdkModule = {
     inspect(p: { pfx: Uint8Array; password: string }): Promise<GovcaCertificateInfo>;
     checkCertificate(p: { pfx: Uint8Array; password: string }): Promise<GovcaCertificateStatus>;
     certify(p: { document: Uint8Array; pfx: Uint8Array; password: string; options?: Record<string, unknown> }): Promise<GovcaStampResult>;
+    sign(p: { document: Uint8Array; pfx: Uint8Array; password: string; options?: Record<string, unknown> }): Promise<GovcaStampResult>;
   };
   Pfx: { load(pfx: Uint8Array, password: string): { certificate(): { der: Uint8Array } } };
   SigningError: new (...a: never[]) => Error & { code: string };
@@ -115,6 +118,13 @@ export async function loadGovcaSdk(workDirectory: string): Promise<GovcaSdk> {
           // their signature panel. allowPrint keeps the file printable (a locked file cannot be printed).
           options: { visible: false, allowPrint: true, signerId },
         });
+        return { ...r, document: Buffer.from(r.document) };
+      }),
+    sign: (document, pfx, password, signerId) =>
+      wrap(async () => {
+        // Invisible approval signature: the person's drawn signature is already on the page; PDF readers
+        // list this one, with the holder's GovCA certificate and RISA's timestamp, in their signature panel.
+        const r = await client.sign({ document: new Uint8Array(document), pfx: new Uint8Array(pfx), password, options: { visible: false, signerId } });
         return { ...r, document: Buffer.from(r.document) };
       }),
   };

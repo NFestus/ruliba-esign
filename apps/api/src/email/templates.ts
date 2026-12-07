@@ -9,6 +9,7 @@ export type TemplateName =
   | 'sign-code'
   | 'document-completed'
   | 'stamp-waiting'
+  | 'govca-sign-request'
   | 'document-declined'
   | 'document-voided'
   | 'document-expired'
@@ -172,6 +173,23 @@ This link works once, until ${d.expires}. ${d.byAdmin ? '' : 'If you did not ask
 Everyone has signed "${d.title}"${d.reference ? ` (${d.reference})` : ''}. It needs Ruliba's GovCA stamp before it is complete and sent to everyone.
 
 Stamp it here: ${d.link}`,
+      };
+
+    case 'govca-sign-request':
+      return {
+        html: layout(
+          `Add your GovCA digital signature: ${d.title}`,
+          p(`Hello ${e('name')},`) +
+            p(`Everyone has signed <b>${e('title')}</b>${d.reference ? ` (${e('reference')})` : ''}. When you signed, you chose to add your personal GovCA digital signature.`) +
+            p('Open the document in eSign and type your GovCA certificate password to add it. The document is completed and sent to everyone once it is added.') +
+            button(d.link, 'Add my GovCA signature'),
+          appUrl,
+        ),
+        text: `Hello ${d.name},
+
+Everyone has signed "${d.title}"${d.reference ? ` (${d.reference})` : ''}. When you signed, you chose to add your personal GovCA digital signature.
+
+Open the document in eSign and type your GovCA certificate password to add it: ${d.link}`,
       };
 
     case 'document-declined':

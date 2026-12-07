@@ -12,6 +12,9 @@ export interface Recipient {
   completedAt: string | null;
   declinedAt: string | null;
   declineReason: string | null;
+  govcaRequestedAt?: string | null;
+  govcaSignedAt?: string | null;
+  govcaWaivedAt?: string | null;
 }
 
 export interface Field {

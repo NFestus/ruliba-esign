@@ -25,6 +25,8 @@ interface SessionView {
   consent: { version: string; text: string };
   fields: SignField[];
   savedSignatures: ('SIGNATURE' | 'INITIALS')[];
+  /** Staff with a registered GovCA certificate may also add a personal GovCA signature. */
+  govcaAvailable?: boolean;
 }
 
 type Value = { value?: string; image?: string; method?: SignatureMethod; stampId?: string };
@@ -48,6 +50,7 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState('');
   const [stamps, setStamps] = useState<StampOption[]>([]);
+  const [govca, setGovca] = useState(false);
 
   useEffect(() => {
     s.get<SessionView>('').then((v) => {
@@ -120,6 +123,7 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
         values: view!.fields
           .filter((f) => !['NAME', 'DATE_SIGNED'].includes(f.type))
           .map((f) => ({ fieldId: f.id, value: f.type === 'CHECKBOX' ? String(values[f.id]?.value === 'true') : (values[f.id]?.value ?? null), image: f.type === 'STAMP' && values[f.id]?.stampId ? null : (values[f.id]?.image ?? null), method: values[f.id]?.method ?? null, stampId: values[f.id]?.stampId ?? null })),
+        govca: view?.govcaAvailable ? govca : undefined,
       });
       onFinished(r);
     } catch (e) {
@@ -246,6 +250,12 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
             <button className="btn-link small" onClick={() => setDeclining(true)}>
               Decline
             </button>
+            {!todo.length && view.govcaAvailable && (
+              <label className="small govca-choice">
+                <input type="checkbox" checked={govca} onChange={(e) => setGovca(e.target.checked)} /> Also add my GovCA digital signature
+                <span className="muted"> (you type your certificate password once everyone has signed)</span>
+              </label>
+            )}
             {todo.length ? (
               <button className="btn btn-secondary" onClick={next}>
                 Next field

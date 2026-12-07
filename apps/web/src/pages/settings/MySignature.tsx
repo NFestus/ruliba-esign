@@ -4,6 +4,7 @@ import { api } from '../../api';
 import { useAuth } from '../../auth';
 import { SignaturePad } from '../../components/SignaturePad';
 import { ErrorBox } from '../../components/ui';
+import { MyGovcaCard } from './MyGovca';
 
 interface Saved {
   kind: 'SIGNATURE' | 'INITIALS';
@@ -62,9 +63,12 @@ export function MySignaturePage() {
   const q = useQuery({ queryKey: ['my-signatures'], queryFn: () => api<Saved[]>('/me/signatures') });
   if (q.isLoading) return <p className="muted">Loading…</p>;
   return (
-    <div className="grid-2">
-      <Card kind="SIGNATURE" saved={q.data?.find((s) => s.kind === 'SIGNATURE')} />
-      <Card kind="INITIALS" saved={q.data?.find((s) => s.kind === 'INITIALS')} />
+    <div className="stack">
+      <div className="grid-2">
+        <Card kind="SIGNATURE" saved={q.data?.find((s) => s.kind === 'SIGNATURE')} />
+        <Card kind="INITIALS" saved={q.data?.find((s) => s.kind === 'INITIALS')} />
+      </div>
+      <MyGovcaCard />
     </div>
   );
 }

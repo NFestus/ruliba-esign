@@ -175,7 +175,7 @@ export class DocumentsService {
     const byFilter: Record<ListFilter, SQL | undefined> = {
       all: undefined,
       waiting: waitingForMe,
-      progress: inArray(documents.status, ['IN_PROGRESS', 'PENDING_APPROVAL', 'AWAITING_STAMP']),
+      progress: inArray(documents.status, ['IN_PROGRESS', 'PENDING_APPROVAL', 'AWAITING_STAMP', 'AWAITING_SIGNATURES']),
       completed: eq(documents.status, 'COMPLETED'),
       drafts: and(eq(documents.status, 'DRAFT'), mine),
       declined: eq(documents.status, 'DECLINED'),
@@ -239,7 +239,7 @@ export class DocumentsService {
     const all = await this.list(user, 'all');
     return {
       waiting: all.filter((d) => d.waitingForMe).length,
-      progress: all.filter((d) => d.status === 'IN_PROGRESS' || d.status === 'PENDING_APPROVAL' || d.status === 'AWAITING_STAMP').length,
+      progress: all.filter((d) => d.status === 'IN_PROGRESS' || d.status === 'PENDING_APPROVAL' || d.status === 'AWAITING_STAMP' || d.status === 'AWAITING_SIGNATURES').length,
       completed: all.filter((d) => d.status === 'COMPLETED').length,
       drafts: all.filter((d) => d.status === 'DRAFT' && d.senderId === user.id).length,
     };
@@ -286,9 +286,12 @@ export class DocumentsService {
           ? (d.files.find((f) => f.kind === 'SEALED') ?? d.files.find((f) => f.kind === 'SIGNED'))
           : d.files.find((f) => f.kind === kind.toUpperCase());
     if (!want) throw new NotFoundException('That file does not exist for this document.');
-    // Until the national stamp is applied, the finished files are not final and nobody gets them.
+    // Until the national stamp and any chosen GovCA signatures are added, the finished files are not final.
     if (d.status === 'AWAITING_STAMP' && ['SIGNED', 'CERTIFICATE'].includes(want.kind)) {
       throw new ConflictException('This document is waiting for the national stamp (GovCA). The signed copy is available once it is stamped.');
+    }
+    if (d.status === 'AWAITING_SIGNATURES' && ['SIGNED', 'SEALED', 'CERTIFICATE'].includes(want.kind)) {
+      throw new ConflictException('This document is waiting for GovCA digital signatures. The signed copy is available once they are added.');
     }
     const data = await this.storage.get(want.storageKey, want.wrappedKey);
     if (sha256Hex(data) !== want.sha256) throw new ConflictException('This file does not match its recorded fingerprint. Tell the IT office.');

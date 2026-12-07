@@ -13,6 +13,7 @@ import { Database, DbService } from '../db/db';
 import { documents, fields, fieldValues, mfaFactors, otpChallenges, recipients, savedSignatures, stamps, stampUsers, users } from '../db/schema';
 import { readPng } from '../stamps/stamps.controller';
 import { FinalizerService } from '../documents/finalizer.service';
+import { GovcaService } from '../govca/govca.service';
 import { RoutingService } from '../documents/routing.service';
 import { EmailService } from '../email/email.service';
 import { StorageService } from '../files/storage.service';
@@ -59,6 +60,7 @@ export class SigningService {
     private readonly storage: StorageService,
     private readonly routing: RoutingService,
     private readonly finalizer: FinalizerService,
+    private readonly govca: GovcaService,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {
     this.db = dbs.db;
@@ -247,6 +249,8 @@ export class SigningService {
       consent: { version: CONSENT_VERSION, text: CONSENT_TEXT },
       fields: mine.map((f) => ({ id: f.id, type: f.type, page: f.page, x: f.x, y: f.y, width: f.width, height: f.height, required: f.required, label: f.label, options: f.options })),
       savedSignatures: saved,
+      // Staff with a registered GovCA certificate may choose to add a personal GovCA signature.
+      govcaAvailable: !!r.userId && (await this.govca.hasUsablePersonalCertificate(r.userId)),
     };
   }
 
@@ -365,6 +369,11 @@ export class SigningService {
       }
     }
     if (problems.length) throw new BadRequestException({ message: problems.join(' '), errors: problems.map((m) => ({ field: 'values', message: m })) });
+    // Personal GovCA signature: only for staff who have registered a GovCA certificate, at their choice.
+    const govcaChosen = !!input.govca;
+    if (govcaChosen && !(r.userId && (await this.govca.hasUsablePersonalCertificate(r.userId)))) {
+      throw new BadRequestException('Add your GovCA certificate first (Settings, My signature) to sign with it.');
+    }
 
     // Store signature images (encrypted) before the transaction; remove them if it fails.
     const stored: { fieldId: string; key: string; wrappedKey: string }[] = [];
@@ -393,7 +402,7 @@ export class SigningService {
           });
         }
         // The link stays recognisable so a second click says "already signed"; it can no longer open a session.
-        await tx.update(recipients).set({ status: 'COMPLETED', completedAt: now }).where(eq(recipients.id, r.id));
+        await tx.update(recipients).set({ status: 'COMPLETED', completedAt: now, govcaRequestedAt: govcaChosen ? now : null }).where(eq(recipients.id, r.id));
         await this.audit.record(
           {
             type: 'recipient.signed',
@@ -408,6 +417,7 @@ export class SigningService {
               signatureImageSha256: values.filter((v) => v.image && !v.stamp).map((v) => sha256Hex(v.image!)),
               stamps: values.filter((v) => v.stamp).map((v) => v.stamp),
               verifiedVia: c.via,
+              govcaSignatureChosen: govcaChosen,
             },
           },
           tx,
