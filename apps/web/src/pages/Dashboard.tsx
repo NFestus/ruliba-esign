@@ -1,20 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { SVGProps, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../auth';
-import { IconPlus } from '../components/icons';
+import { IconCheck, IconEdit, IconPlus, IconSend, IconSignHere } from '../components/icons';
 import { ErrorBox, PageHead } from '../components/ui';
 import { downloadPdf } from './documents/DocActions';
 import { DocumentTable, FILTERS, FilterKey, StatusBadge } from './documents/DocumentTable';
 import { DocRow } from './documents/types';
 import { Folder, FolderDialog, useFolders } from '../components/Folders';
 
-const TILES: { key: FilterKey; label: string; count: 'waiting' | 'progress' | 'completed' | 'drafts' }[] = [
-  { key: 'waiting', label: 'Waiting for you', count: 'waiting' },
-  { key: 'progress', label: 'In progress', count: 'progress' },
-  { key: 'completed', label: 'Completed', count: 'completed' },
-  { key: 'drafts', label: 'Drafts', count: 'drafts' },
+const TILES: { key: FilterKey; label: string; count: 'waiting' | 'progress' | 'completed' | 'drafts'; Icon: (p: SVGProps<SVGSVGElement>) => JSX.Element }[] = [
+  { key: 'waiting', label: 'Waiting for you', count: 'waiting', Icon: IconSignHere },
+  { key: 'progress', label: 'In progress', count: 'progress', Icon: IconSend },
+  { key: 'completed', label: 'Completed', count: 'completed', Icon: IconCheck },
+  { key: 'drafts', label: 'Drafts', count: 'drafts', Icon: IconEdit },
 ];
 
 const shortDate = (d: string) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'Africa/Kigali' }).format(new Date(d));
@@ -98,9 +98,12 @@ export function DashboardPage() {
       />
       <div className="tiles">
         {TILES.map((t) => (
-          <button key={t.key} className="tile" aria-pressed={filter === t.key} onClick={() => setFilter(filter === t.key ? 'all' : t.key)}>
-            <span>{t.label}</span>
+          <button key={t.key} className={`tile tile-${t.key}`} aria-pressed={filter === t.key} onClick={() => setFilter(filter === t.key ? 'all' : t.key)}>
             <b>{counts.data?.[t.count] ?? '–'}</b>
+            <span>{t.label}</span>
+            <i className="tile-icon">
+              <t.Icon />
+            </i>
           </button>
         ))}
       </div>

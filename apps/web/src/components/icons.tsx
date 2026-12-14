@@ -59,3 +59,12 @@ export const IconChart = (p: SVGProps<SVGSVGElement>) => (
 export const IconDownload = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base(p)}><path d="M12 4v11" /><path d="m7 10 5 5 5-5" /><path d="M5 20h14" /></svg>
 );
+export const IconSignHere = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="M3 15c2.5-5 4.5-10 6.5-10S9 15 11.5 15s3-4.5 5-4.5 1.5 3 4.5 3" /><path d="M3 20h18" /></svg>
+);
+export const IconSend = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="M21 3 10 14" /><path d="m21 3-7 18-4-7-7-4z" /></svg>
+);
+export const IconEdit = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
+);
