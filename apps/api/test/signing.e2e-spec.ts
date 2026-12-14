@@ -225,6 +225,17 @@ describe('Preparing, sending and signing a document', () => {
     const preparedMeta = doc.body.files.find((f: { kind: string }) => f.kind === 'ORIGINAL');
     expect(signedMeta.sha256).not.toBe(preparedMeta.sha256);
     expect(signedMeta.pageCount).toBe(3);
+    // The same signed pages without the certificate, sealed, and recognised by the public check
+    const onlyMeta = doc.body.files.find((f: { kind: string }) => f.kind === 'DOCUMENT_ONLY');
+    expect(onlyMeta).toMatchObject({ pageCount: 2, fileName: expect.stringContaining('(signed, document only).pdf') });
+    const only = await http.get(`/api/documents/${id}/files/document?download=1`).set(sender).buffer(true).parse((res, cb) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => cb(null, Buffer.concat(chunks)));
+    }).expect(200);
+    expect((only.body as Buffer).toString('latin1')).toContain('/ByteRange'); // sealed
+    const checked = await http.post('/api/verify').attach('file', only.body as Buffer, 'only.pdf').expect(200);
+    expect(checked.body).toMatchObject({ match: true, kind: 'signed copy (document only)', sealed: true });
     const signed = await http.get(`/api/documents/${id}/files/signed?download=1`).set(sender).buffer(true).parse((res, cb) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));

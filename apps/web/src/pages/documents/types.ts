@@ -34,7 +34,7 @@ export interface Field {
 
 export interface DocFile {
   id: string;
-  kind: 'ORIGINAL' | 'CONVERTED' | 'SIGNED' | 'SEALED' | 'PREPARED' | 'CERTIFICATE';
+  kind: 'ORIGINAL' | 'CONVERTED' | 'SIGNED' | 'SEALED' | 'PREPARED' | 'CERTIFICATE' | 'DOCUMENT_ONLY';
   fileName: string;
   mimeType: string;
   sizeBytes: number;

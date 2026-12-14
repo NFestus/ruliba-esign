@@ -90,7 +90,7 @@ export class DocumentsController {
     return this.docs.get(user, id);
   }
 
-  /** kind = prepared (the PDF people sign), original, converted, sealed (signed + sealed copy), certificate; 'signed' = whichever final copy exists */
+  /** kind = prepared (the PDF people sign), original, converted, sealed (signed + sealed copy), certificate, document (signed pages without the certificate); 'signed' = whichever final copy exists */
   @Get(':id/files/:kind')
   async file(
     @CurrentUser() user: AuthUser,
@@ -99,7 +99,7 @@ export class DocumentsController {
     @Query('download') download: string | undefined,
     @Meta() meta: RequestMeta,
   ) {
-    if (!['prepared', 'original', 'converted', 'signed', 'sealed', 'certificate'].includes(kind)) throw new BadRequestException('Unknown file.');
+    if (!['prepared', 'original', 'converted', 'signed', 'sealed', 'certificate', 'document'].includes(kind)) throw new BadRequestException('Unknown file.');
     const f = await this.docs.file(user, id, kind, meta);
     const name = encodeURIComponent(f.fileName);
     return new StreamableFile(f.data, { type: f.mimeType, disposition: `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${name}` });

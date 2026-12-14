@@ -110,6 +110,7 @@ export function DocumentViewPage() {
   const govcaPending = d.recipients.filter((r) => r.govcaRequestedAt && !r.govcaSignedAt && !r.govcaWaivedAt);
   const signed = final ? (d.files.find((f) => f.kind === 'SEALED') ?? d.files.find((f) => f.kind === 'SIGNED')) : undefined;
   const certificate = final ? d.files.find((f) => f.kind === 'CERTIFICATE') : undefined;
+  const docOnly = final ? d.files.find((f) => f.kind === 'DOCUMENT_ONLY') : undefined;
   const signers = d.recipients.filter((r) => r.role === 'SIGNER');
   const approvers = d.recipients.filter((r) => r.role === 'APPROVER');
   const myApproval = d.status === 'PENDING_APPROVAL' && approvers.find((r) => r.userId === user?.id && ['SENT', 'VIEWED'].includes(r.status));
@@ -178,6 +179,11 @@ export function DocumentViewPage() {
           {certificate && (
             <button className="btn btn-secondary" title="The certificate of completion on its own" onClick={() => download(d.id, 'certificate', certificate)}>
               <IconDownload /> Certificate
+            </button>
+          )}
+          {docOnly && (
+            <button className="btn btn-secondary" title="The signed document without the certificate of completion" onClick={() => download(d.id, 'document', docOnly)}>
+              <IconDownload /> Document only
             </button>
           )}
           {signed && (

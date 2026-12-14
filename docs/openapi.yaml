@@ -959,7 +959,7 @@ paths:
           description: deleted
   /documents/{id}/files/{kind}:
     get:
-      summary: Download a file. kind = prepared (what is signed), original, converted, signed. Fingerprint re-checked on every read.
+      summary: Download a file. kind = prepared (what is signed), original, converted, signed, sealed, certificate, document (signed pages without the certificate). Fingerprint re-checked on every read.
       parameters:
       - *id001
       - in: path
@@ -974,7 +974,8 @@ paths:
           - signed
           - sealed
           - certificate
-        description: signed = the sealed copy if there is one, else the stamped copy
+          - document
+        description: signed = the sealed copy if there is one, else the stamped copy; document = the signed pages without the certificate of completion (documents finished from 14 Dec 2026)
       - in: query
         name: download
         schema:

@@ -1,9 +1,10 @@
-import { degrees, PDFDocument, PDFFont, PDFPage, rgb, StandardFonts } from 'pdf-lib';
+import { degrees, PDFDocument, PDFFont, PDFImage, PDFPage, rgb, StandardFonts } from 'pdf-lib';
 
 /**
  * Builds the signed copy: every filled field is drawn onto its page (images for signatures and
  * initials, text for the rest), the Document ID is printed at the top of every page, and the
- * certificate of completion is added at the end, so one file carries the document and its record.
+ * certificate of completion is added at the end, so one file carries the document and its record
+ * (or, for the "document only" copy, left out).
  * Field positions are fractions of the page as the signer saw it on screen (rotation applied),
  * so they are mapped back to PDF coordinates for each of the four page rotations.
  */
@@ -17,6 +18,8 @@ export interface StampField {
   height: number;
   value?: string | null;
   image?: Buffer | null;
+  /** Signatures only: printed beside the signature as "Digitally signed by <name>" and the time. */
+  signedBy?: { name: string; at: string } | null;
 }
 
 export interface RecordRow {
@@ -79,7 +82,11 @@ function fitText(font: PDFFont, text: string, maxW: number, maxH: number) {
   return size;
 }
 
-export async function stampDocument(prepared: Buffer, fields: StampField[], record: SigningRecord): Promise<Buffer> {
+/**
+ * `certificate: false` leaves out the certificate of completion, for the "document only" copy
+ * (the certificate is then a separate file).
+ */
+export async function stampDocument(prepared: Buffer, fields: StampField[], record: SigningRecord, opts: { certificate?: boolean } = {}): Promise<Buffer> {
   const pdf = await PDFDocument.load(prepared, { updateMetadata: false });
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
@@ -92,6 +99,10 @@ export async function stampDocument(prepared: Buffer, fields: StampField[], reco
     const angle = degrees(r.rotate);
     if ((f.type === 'SIGNATURE' || f.type === 'INITIALS' || f.type === 'STAMP') && f.image) {
       const img = await pdf.embedPng(f.image);
+      if (f.type === 'SIGNATURE' && f.signedBy) {
+        drawSignedBy(page, img, r, f.signedBy, font);
+        continue;
+      }
       // Keep the signature's proportions inside the box, aligned left and centred vertically.
       const scale = Math.min(r.w / img.width, r.h / img.height);
       const dw = img.width * scale;
@@ -114,7 +125,7 @@ export async function stampDocument(prepared: Buffer, fields: StampField[], reco
   }
 
   for (const page of pages) stampDocumentId(page, record, font);
-  addRecordPages(pdf, record, font, bold);
+  if (opts.certificate !== false) addRecordPages(pdf, record, font, bold);
   pdf.setProducer('Ruliba Clays eSign');
   pdf.setModificationDate(new Date(record.completedAt));
   return Buffer.from(await pdf.save({ useObjectStreams: false }));
@@ -148,6 +159,35 @@ function stampDocumentId(page: PDFPage, rec: SigningRecord, font: PDFFont) {
   const r = mapRect(page, { x: 14 / W, y: 5 / H, width: (W - 28) / W, height: (size + 3) / H });
   const o = offset(r.rotate, 0, 2);
   page.drawText(text, { x: r.x + o.dx, y: r.y + o.dy, size, font, color: GREY, rotate: degrees(r.rotate) });
+}
+
+/**
+ * A signature with its label, like a PDF reader's signature appearance: the drawn signature on the left
+ * and "Digitally signed by / name / date" on the right. A box too narrow for that gets the signature on
+ * top and the label underneath.
+ */
+function drawSignedBy(page: PDFPage, img: PDFImage, r: ReturnType<typeof mapRect>, who: { name: string; at: string }, font: PDFFont) {
+  const wide = r.w >= r.h * 1.8;
+  const lines = ['Digitally signed by', winAnsi(who.name), winAnsi(who.at)];
+  // Image area and text area, in the field's upright frame (along = from its left, up = from its bottom).
+  const imgArea = wide ? { along: 0, up: 0, w: r.w * 0.42, h: r.h } : { along: 0, up: r.h * 0.5, w: r.w, h: r.h * 0.5 };
+  const txtArea = wide ? { along: r.w * 0.42 + 3, up: 0, w: r.w * 0.58 - 3, h: r.h } : { along: 1, up: 0, w: r.w - 1, h: r.h * 0.5 };
+  const angle = degrees(r.rotate);
+
+  const scale = Math.min(imgArea.w / img.width, imgArea.h / img.height);
+  const dw = img.width * scale;
+  const dh = img.height * scale;
+  const io = offset(r.rotate, imgArea.along + (wide ? (imgArea.w - dw) / 2 : 0), imgArea.up + (imgArea.h - dh) / 2);
+  page.drawImage(img, { x: r.x + io.dx, y: r.y + io.dy, width: dw, height: dh, rotate: angle });
+
+  const widest = Math.max(...lines.map((l) => font.widthOfTextAtSize(l, 1)));
+  const size = Math.max(3, Math.min(11, txtArea.w / widest, txtArea.h / (lines.length * 1.2)));
+  const lead = size * 1.2;
+  const top = txtArea.up + (txtArea.h + lines.length * lead) / 2; // block centred vertically
+  lines.forEach((text, i) => {
+    const o = offset(r.rotate, txtArea.along, top - lead * (i + 1) + size * 0.22);
+    page.drawText(text, { x: r.x + o.dx, y: r.y + o.dy, size, font, color: INK, rotate: angle });
+  });
 }
 
 /** Moves a point by (along, up) in the field's own upright frame, for each page rotation. */

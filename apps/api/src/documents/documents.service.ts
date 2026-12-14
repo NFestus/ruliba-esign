@@ -296,13 +296,15 @@ export class DocumentsService {
         ? (d.files.find((f) => f.kind === 'CONVERTED') ?? d.files.find((f) => f.kind === 'ORIGINAL'))
         : kind === 'signed'
           ? (d.files.find((f) => f.kind === 'SEALED') ?? d.files.find((f) => f.kind === 'SIGNED'))
-          : d.files.find((f) => f.kind === kind.toUpperCase());
+          : kind === 'document'
+            ? d.files.find((f) => f.kind === 'DOCUMENT_ONLY')
+            : d.files.find((f) => f.kind === kind.toUpperCase());
     if (!want) throw new NotFoundException('That file does not exist for this document.');
     // Until the national stamp and any chosen GovCA signatures are added, the finished files are not final.
-    if (d.status === 'AWAITING_STAMP' && ['SIGNED', 'CERTIFICATE'].includes(want.kind)) {
+    if (d.status === 'AWAITING_STAMP' && ['SIGNED', 'CERTIFICATE', 'DOCUMENT_ONLY'].includes(want.kind)) {
       throw new ConflictException('This document is waiting for the national stamp (GovCA). The signed copy is available once it is stamped.');
     }
-    if (d.status === 'AWAITING_SIGNATURES' && ['SIGNED', 'SEALED', 'CERTIFICATE'].includes(want.kind)) {
+    if (d.status === 'AWAITING_SIGNATURES' && ['SIGNED', 'SEALED', 'CERTIFICATE', 'DOCUMENT_ONLY'].includes(want.kind)) {
       throw new ConflictException('This document is waiting for GovCA digital signatures. The signed copy is available once they are added.');
     }
     const data = await this.storage.get(want.storageKey, want.wrappedKey);

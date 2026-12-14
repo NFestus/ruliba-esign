@@ -149,10 +149,11 @@ describe('National level (GovCA) stamp', () => {
 
     const waiting = (await http.get(`/api/documents/${id}`).set(sender).expect(200)).body;
     expect(waiting).toMatchObject({ status: 'AWAITING_STAMP', signatureLevel: 'GOVCA' });
-    expect(waiting.files.map((f: { kind: string }) => f.kind).sort()).toEqual(['CERTIFICATE', 'ORIGINAL', 'SIGNED']);
+    expect(waiting.files.map((f: { kind: string }) => f.kind).sort()).toEqual(['CERTIFICATE', 'DOCUMENT_ONLY', 'ORIGINAL', 'SIGNED']);
     // Nobody gets the unstamped copy, or a "completed" email, yet
     expect((await http.get(`/api/documents/${id}/files/signed`).set(sender).expect(409)).body.message).toMatch(/waiting for the national stamp/);
     await http.get(`/api/documents/${id}/files/certificate`).set(sender).expect(409);
+    await http.get(`/api/documents/${id}/files/document`).set(sender).expect(409);
     expect(outbox.some((m) => m.template === 'document-completed' && m.data.link?.endsWith(id))).toBe(false);
     expect(outbox.some((m) => m.template === 'stamp-waiting' && m.data.title === 'Supply contract (GovCA)' && m.to === 'admin@ruliba.com')).toBe(true);
     expect((await http.get('/api/govca/waiting').set(admin).expect(200)).body.map((d: { id: string }) => d.id)).toContain(id);
@@ -165,7 +166,7 @@ describe('National level (GovCA) stamp', () => {
 
     const stamped = (await http.post('/api/govca/stamp').set(admin).send({ documentIds: [id], password: PASSWORD }).expect(200)).body;
     expect(stamped).toMatchObject({ stamped: 1, results: [{ id, stamped: true }] });
-    expect(fake.calls.certify.map((c) => c.what)).toEqual(['document', 'certificate']);
+    expect(fake.calls.certify.map((c) => c.what)).toEqual(['document', 'certificate', 'document']);
 
     const after = (await http.get(`/api/documents/${id}`).set(sender).expect(200)).body;
     expect(after.status).toBe('COMPLETED');
@@ -173,6 +174,8 @@ describe('National level (GovCA) stamp', () => {
     expect(signedPdf.toString('latin1')).toContain('%GovCA-certified');
     const cert = (await asBuffer(http.get(`/api/documents/${id}/files/certificate`).set(sender)).expect(200)).body as Buffer;
     expect(cert.toString('latin1')).toContain('%GovCA-certified');
+    const only = (await asBuffer(http.get(`/api/documents/${id}/files/document`).set(sender)).expect(200)).body as Buffer;
+    expect(only.toString('latin1')).toContain('%GovCA-certified');
     // The certificate of completion says which certification the file carries
     const completed = after.events.find((e: { type: string }) => e.type === 'document.completed');
     expect(completed.details).toMatchObject({ level: 'GOVCA', govcaHolder: 'Ruliba Clays Ltd', padesLevel: 'B-LT', stampedBy: 'Test Admin' });
@@ -181,7 +184,7 @@ describe('National level (GovCA) stamp', () => {
     // Stamping again is refused for that document, without touching it
     const again = (await http.post('/api/govca/stamp').set(admin).send({ documentIds: [id], password: PASSWORD }).expect(200)).body;
     expect(again).toMatchObject({ stamped: 0, results: [{ id, stamped: false }] });
-    expect(fake.calls.certify).toHaveLength(2);
+    expect(fake.calls.certify).toHaveLength(3);
   });
 
   it('keeps platform-level documents on the Ruliba seal', async () => {
@@ -194,7 +197,7 @@ describe('National level (GovCA) stamp', () => {
     // The GovCA certificate never becomes the platform seal
     const certs = (await http.get('/api/signing/certificates').set(admin).expect(200)).body as { kind: string; level: string; holderName: string }[];
     expect(certs.filter((c) => c.kind === 'ORGANIZATION_SEAL' && c.level === 'PLATFORM').map((c) => c.holderName)).toEqual(['Ruliba Clays Ltd - Document Seal']);
-    expect(fake.calls.certify).toHaveLength(2);
+    expect(fake.calls.certify).toHaveLength(3);
   });
 
   describe('personal GovCA signatures (each staff signer chooses)', () => {
@@ -242,6 +245,9 @@ describe('National level (GovCA) stamp', () => {
       expect(after.recipients[0].govcaSignedAt).toBeTruthy();
       const pdf = (await asBuffer(http.get(`/api/documents/${id}/files/signed`).set(sender)).expect(200)).body as Buffer;
       expect(pdf.toString('latin1')).toContain('%GovCA-signed Jane Doe');
+      // The document-only copy carries the same signature
+      const only = (await asBuffer(http.get(`/api/documents/${id}/files/document`).set(sender)).expect(200)).body as Buffer;
+      expect(only.toString('latin1')).toContain('%GovCA-signed Jane Doe');
       expect(outbox.some((m) => m.template === 'document-completed' && m.data.link?.endsWith(id))).toBe(true);
       expect(after.events.some((e: { type: string }) => e.type === 'recipient.govca_signed')).toBe(true);
       // Once added, it cannot be added again

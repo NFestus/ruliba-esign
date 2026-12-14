@@ -49,7 +49,7 @@ Open it from the dashboard. You see:
 
 - **Approval** (if needed) and **People**, with each person's status: Invited, Opened, Signed.
 - **Details**: supplier, value, dates, reminders.
-- **Files**: the original, and when finished the **signed and sealed copy** and the **certificate of completion**.
+- **Files**: the original, and when finished: **Signed PDF** (the signed document with the certificate of completion at the end), **Document only** (the same signed pages without the certificate) and **Certificate** (the certificate on its own). All three are digitally sealed. Next to each signature the PDF shows "Digitally signed by", the person's name and the date and time.
 - **Activity**: every step with time and IP address. This record cannot be changed by anyone.
 
 From here you can:

@@ -40,7 +40,7 @@ export class VerifyController {
       .select({ f: documentFiles, d: documents })
       .from(documentFiles)
       .innerJoin(documents, eq(documents.id, documentFiles.documentId))
-      .where(and(eq(documentFiles.sha256, sha), inArray(documentFiles.kind, ['SEALED', 'SIGNED', 'CERTIFICATE'])))
+      .where(and(eq(documentFiles.sha256, sha), inArray(documentFiles.kind, ['SEALED', 'SIGNED', 'CERTIFICATE', 'DOCUMENT_ONLY'])))
       .limit(1);
     await this.audit.record({ type: 'verify.checked', meta, documentId: match?.d.id ?? null, details: { sha256: sha, match: !!match } });
     if (!match) return { match: false, sha256: sha };
@@ -52,7 +52,7 @@ export class VerifyController {
     return {
       match: true,
       sha256: sha,
-      kind: match.f.kind === 'CERTIFICATE' ? 'certificate' : 'signed copy',
+      kind: match.f.kind === 'CERTIFICATE' ? 'certificate' : match.f.kind === 'DOCUMENT_ONLY' ? 'signed copy (document only)' : 'signed copy',
       sealed: match.f.kind !== 'SIGNED',
       title: match.d.title,
       referenceNo: match.d.referenceNo,

@@ -54,7 +54,8 @@ export const documentStatusEnum = pgEnum('document_status', [
 ]);
 export const routingModeEnum = pgEnum('routing_mode', ['SEQUENTIAL', 'PARALLEL', 'MIXED']);
 // SIGNED = fields stamped + signing record (Phase 1). SEALED = SIGNED + Ruliba's digital seal (Phase 3).
-export const fileKindEnum = pgEnum('file_kind', ['ORIGINAL', 'CONVERTED', 'PREPARED', 'SIGNED', 'SEALED', 'CERTIFICATE']);
+// DOCUMENT_ONLY = the signed, sealed pages without the certificate of completion (decision 53).
+export const fileKindEnum = pgEnum('file_kind', ['ORIGINAL', 'CONVERTED', 'PREPARED', 'SIGNED', 'SEALED', 'CERTIFICATE', 'DOCUMENT_ONLY']);
 export const recipientRoleEnum = pgEnum('recipient_role', ['APPROVER', 'SIGNER', 'CC']);
 export const recipientStatusEnum = pgEnum('recipient_status', ['WAITING', 'SENT', 'VIEWED', 'COMPLETED', 'DECLINED', 'CANCELLED']);
 export const authMethodEnum = pgEnum('auth_method', ['EMAIL_OTP', 'ACCOUNT']);

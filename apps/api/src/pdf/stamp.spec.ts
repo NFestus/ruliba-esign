@@ -123,6 +123,39 @@ describe('signed copy', () => {
     expect(cert).toContain('Certificate page 1 of 1');
   });
 
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+  const sig = (over: object = {}) => ({ type: 'SIGNATURE', page: 1, x: 0.1, y: 0.7, width: 0.26, height: 0.06, image: png, signedBy: { name: 'Jimmy Irakiza', at: '14 Dec 2026, 10:32 CAT' }, ...over });
+
+  it('prints "Digitally signed by", the name and the time beside a signature', async () => {
+    const src = await PDFDocument.create();
+    src.addPage([595, 842]);
+    src.addPage([842, 595]).setRotation(degrees(90));
+    const out = await PDFDocument.load(await stampDocument(Buffer.from(await src.save()), [sig(), sig({ page: 2, width: 0.1, height: 0.08 })], record));
+    for (const page of out.getPages().slice(0, 2)) {
+      const text = pageText(out, page);
+      expect(text).toContain('Jimmy Irakiza');
+      expect(text).toContain('14 Dec 2026, 10:32 CAT');
+      expect(text).toContain('Digitally signed by');
+    }
+  });
+
+  it('draws initials without a label', async () => {
+    const src = await PDFDocument.create();
+    src.addPage([595, 842]);
+    const out = await PDFDocument.load(await stampDocument(Buffer.from(await src.save()), [sig({ type: 'INITIALS', signedBy: null })], record));
+    expect(pageText(out, out.getPage(0))).not.toContain('Digitally signed by');
+  });
+
+  it('leaves out the certificate for the document-only copy', async () => {
+    const src = await PDFDocument.create();
+    src.addPage([595, 842]);
+    src.addPage([595, 842]);
+    const out = await PDFDocument.load(await stampDocument(Buffer.from(await src.save()), [sig()], record, { certificate: false }));
+    expect(out.getPageCount()).toBe(2);
+    expect(pageText(out, out.getPage(1))).toContain(documentIdLine(record));
+    expect(pageText(out, out.getPage(1))).not.toContain('Certificate of completion');
+  });
+
   it('numbers the certificate pages when the record runs long', async () => {
     const many = { ...record, people: Array.from({ length: 12 }, (_, i) => ({ ...record.people[0], name: `Signer ${i + 1}` })) };
     const out = await PDFDocument.load(await certificatePdf(many));

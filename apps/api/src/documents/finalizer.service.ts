@@ -21,6 +21,10 @@ export interface GovcaStamped {
   holder: string;
 }
 
+/** Short date and time for the label beside a signature, e.g. "14 Dec 2026, 10:32 CAT". */
+const signedAt = (d: Date) =>
+  `${new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Africa/Kigali' }).format(d)} CAT`;
+
 const when = (d: Date | null | undefined) =>
   d ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeStyle: 'long', timeZone: 'Africa/Kigali' }).format(d) : 'n/a';
 
@@ -75,7 +79,9 @@ export class FinalizerService {
       for (const { f, v } of rows) {
         if (!v) continue;
         const image = v.imageKey && v.wrappedKey ? await this.storage.get(v.imageKey, v.wrappedKey) : null;
-        stamp.push({ type: f.type, page: f.page, x: f.x, y: f.y, width: f.width, height: f.height, value: v.value, image });
+        const who = f.type === 'SIGNATURE' ? doc.recipients.find((r) => r.id === f.recipientId) : undefined;
+        const signedBy = who ? { name: who.fullName, at: signedAt(who.completedAt ?? v.filledAt) } : null;
+        stamp.push({ type: f.type, page: f.page, x: f.x, y: f.y, width: f.width, height: f.height, value: v.value, image, signedBy });
       }
 
       const govca = doc.signatureLevel === 'GOVCA';
@@ -153,7 +159,11 @@ export class FinalizerService {
       };
       // Stamp the fields and the record page, then apply Ruliba's digital seal over the whole file.
       const stamped = await stampDocument(pdf, stamp, record);
+      // The same signed pages without the certificate, for people who file the two separately.
+      const docOnly = await stampDocument(pdf, stamp, record, { certificate: false });
+      const docOnlyPages = (await PDFDocument.load(docOnly, { updateMetadata: false })).getPageCount();
       const baseName = prepared.fileName.replace(/\.pdf$/i, '');
+      const docOnlyName = `${baseName} (signed, document only).pdf`;
       // The document's pages plus the certificate of completion (one page or more).
       const pages = (await PDFDocument.load(stamped, { updateMetadata: false })).getPageCount();
 
@@ -165,7 +175,10 @@ export class FinalizerService {
         const docStored = await this.storage.put(docKey, stamped);
         const certKey = this.storage.newKey(`documents/${documentId}`);
         const certStored = await this.storage.put(certKey, unsealedCert);
+        const onlyKey = this.storage.newKey(`documents/${documentId}`);
+        const onlyStored = await this.storage.put(onlyKey, docOnly);
         await tx.insert(documentFiles).values([
+          { documentId, kind: 'DOCUMENT_ONLY', storageKey: onlyKey, fileName: docOnlyName, mimeType: 'application/pdf', sizeBytes: docOnly.length, sha256: sha256Hex(docOnly), pageCount: docOnlyPages, wrappedKey: onlyStored.wrappedKey },
           { documentId, kind: 'SIGNED', storageKey: docKey, fileName: `${baseName} (signed).pdf`, mimeType: 'application/pdf', sizeBytes: stamped.length, sha256: sha256Hex(stamped), pageCount: pages, wrappedKey: docStored.wrappedKey },
           { documentId, kind: 'CERTIFICATE', storageKey: certKey, fileName: `${baseName} (certificate of completion).pdf`, mimeType: 'application/pdf', sizeBytes: unsealedCert.length, sha256: sha256Hex(unsealedCert), pageCount: null, wrappedKey: certStored.wrappedKey },
         ]);
@@ -200,6 +213,20 @@ export class FinalizerService {
       const { sealed: cert } = await this.sealer.seal(await certificatePdf(record), 'Certificate of completion issued by Ruliba Clays eSign');
       const certKey = this.storage.newKey(`documents/${documentId}`);
       const certStored = await this.storage.put(certKey, cert);
+      const { sealed: only } = await this.sealer.seal(docOnly, 'Signed by all parties with Ruliba Clays eSign');
+      const onlyKey = this.storage.newKey(`documents/${documentId}`);
+      const onlyStored = await this.storage.put(onlyKey, only);
+      await tx.insert(documentFiles).values({
+        documentId,
+        kind: 'DOCUMENT_ONLY',
+        storageKey: onlyKey,
+        fileName: docOnlyName,
+        mimeType: 'application/pdf',
+        sizeBytes: only.length,
+        sha256: sha256Hex(only),
+        pageCount: docOnlyPages,
+        wrappedKey: onlyStored.wrappedKey,
+      });
       const [file] = await tx
         .insert(documentFiles)
         .values({
@@ -228,7 +255,7 @@ export class FinalizerService {
       await tx.update(documents).set({ completedAt }).where(eq(documents.id, documentId));
       outbox.push(
         ...(await this.completeOrWait(tx, doc, { id: file.id, size: signed.length, sha }, {
-          details: { signedFileSha256: sha, certificateSha256: sha256Hex(cert), preparedSha256: prepared.sha256, signers: signers.length, fieldsStamped: stamp.length, sealCertificate: certificateFingerprint, trustedTimestamp: timestampedAt?.toISOString() ?? null },
+          details: { signedFileSha256: sha, certificateSha256: sha256Hex(cert), documentOnlySha256: sha256Hex(only), preparedSha256: prepared.sha256, signers: signers.length, fieldsStamped: stamp.length, sealCertificate: certificateFingerprint, trustedTimestamp: timestampedAt?.toISOString() ?? null },
         })),
       );
       return true;
@@ -279,6 +306,7 @@ export class FinalizerService {
     if (!before || before.status !== 'AWAITING_STAMP') throw new StampConflict('This document is not waiting for the national stamp.');
     const unsealed = before.files.find((f) => f.kind === 'SIGNED');
     const cert = before.files.find((f) => f.kind === 'CERTIFICATE');
+    const only = before.files.find((f) => f.kind === 'DOCUMENT_ONLY'); // absent on documents finished before it existed
     if (!unsealed || !cert) throw new Error(`Document ${documentId} has no file to stamp`);
     const docBytes = await this.storage.get(unsealed.storageKey, unsealed.wrappedKey);
     const certBytes = await this.storage.get(cert.storageKey, cert.wrappedKey);
@@ -287,6 +315,14 @@ export class FinalizerService {
     const stampedDoc = await govca.stamp(docBytes, 'document');
     const stampedCert = await govca.stamp(certBytes, 'certificate');
     if (!stampedDoc.certified || !stampedCert.certified) throw new Error('GovCA applied an approval signature instead of a certification: the file was already signed');
+    let stampedOnly: Buffer | null = null;
+    if (only) {
+      const onlyBytes = await this.storage.get(only.storageKey, only.wrappedKey);
+      if (sha256Hex(onlyBytes) !== only.sha256) throw new Error(`Files of ${documentId} do not match their fingerprints`);
+      const r = await govca.stamp(onlyBytes, 'document');
+      if (!r.certified) throw new Error('GovCA applied an approval signature instead of a certification: the file was already signed');
+      stampedOnly = r.document;
+    }
 
     const sealedKey = this.storage.newKey(`documents/${documentId}`);
     const sealedStored = await this.storage.put(sealedKey, stampedDoc.document);
@@ -294,6 +330,8 @@ export class FinalizerService {
     const certStored = await this.storage.put(certKey, stampedCert.document);
     const sha = sha256Hex(stampedDoc.document);
     const certSha = sha256Hex(stampedCert.document);
+    const onlyKey = stampedOnly ? this.storage.newKey(`documents/${documentId}`) : null;
+    const onlyStored = stampedOnly && onlyKey ? await this.storage.put(onlyKey, stampedOnly) : null;
 
     const outbox: OutgoingMail[] = [];
     try {
@@ -310,6 +348,9 @@ export class FinalizerService {
           .returning({ id: documentFiles.id });
         // The stamped certificate replaces the unstamped one (its fingerprint is kept in the audit entry).
         await tx.update(documentFiles).set({ storageKey: certKey, wrappedKey: certStored.wrappedKey, sizeBytes: stampedCert.document.length, sha256: certSha }).where(eq(documentFiles.id, cert.id));
+        if (only && stampedOnly && onlyKey && onlyStored) {
+          await tx.update(documentFiles).set({ storageKey: onlyKey, wrappedKey: onlyStored.wrappedKey, sizeBytes: stampedOnly.length, sha256: sha256Hex(stampedOnly) }).where(eq(documentFiles.id, only.id));
+        }
         outbox.push(
           ...(await this.completeOrWait(tx, doc, { id: file.id, size: stampedDoc.document.length, sha }, {
             meta,
@@ -318,6 +359,7 @@ export class FinalizerService {
               level: 'GOVCA',
               signedFileSha256: sha,
               certificateSha256: certSha,
+              ...(stampedOnly && only ? { documentOnlySha256: sha256Hex(stampedOnly), unstampedDocumentOnlySha256: only.sha256 } : {}),
               unstampedFileSha256: unsealed.sha256,
               unstampedCertificateSha256: cert.sha256,
               govcaCertificate: govca.certificateFingerprint,
@@ -331,7 +373,7 @@ export class FinalizerService {
         );
       });
     } catch (e) {
-      await Promise.allSettled([this.storage.remove(sealedKey), this.storage.remove(certKey)]);
+      await Promise.allSettled([this.storage.remove(sealedKey), this.storage.remove(certKey), ...(onlyKey ? [this.storage.remove(onlyKey)] : [])]);
       throw e;
     }
     for (const m of outbox) await this.email.enqueue(m);
@@ -382,8 +424,8 @@ export class FinalizerService {
     meta: RequestMeta,
   ): Promise<{ completed: boolean }> {
     const outbox: OutgoingMail[] = [];
-    let oldKey: string | null = null;
-    let newKey: string | null = null;
+    const oldKeys: string[] = [];
+    const newKeys: string[] = [];
     let completed = false;
     try {
       await this.db.transaction(async (tx) => {
@@ -399,10 +441,25 @@ export class FinalizerService {
 
         const result = await sign(pdf);
         const sha = sha256Hex(result.document);
-        newKey = this.storage.newKey(`documents/${documentId}`);
+        const newKey = this.storage.newKey(`documents/${documentId}`);
+        newKeys.push(newKey);
         const stored = await this.storage.put(newKey, result.document);
-        oldKey = sealed.storageKey;
+        oldKeys.push(sealed.storageKey);
         await tx.update(documentFiles).set({ storageKey: newKey, wrappedKey: stored.wrappedKey, sizeBytes: result.document.length, sha256: sha }).where(eq(documentFiles.id, sealed.id));
+        // The document-only copy carries the same signatures (absent on documents finished before it existed).
+        const only = doc.files.find((f) => f.kind === 'DOCUMENT_ONLY');
+        let onlySha: string | null = null;
+        if (only) {
+          const onlyPdf = await this.storage.get(only.storageKey, only.wrappedKey);
+          if (sha256Hex(onlyPdf) !== only.sha256) throw new Error(`Document-only copy of ${documentId} does not match its fingerprint`);
+          const signedOnly = await sign(onlyPdf);
+          onlySha = sha256Hex(signedOnly.document);
+          const onlyKey = this.storage.newKey(`documents/${documentId}`);
+          newKeys.push(onlyKey);
+          const onlyStored = await this.storage.put(onlyKey, signedOnly.document);
+          oldKeys.push(only.storageKey);
+          await tx.update(documentFiles).set({ storageKey: onlyKey, wrappedKey: onlyStored.wrappedKey, sizeBytes: signedOnly.document.length, sha256: onlySha }).where(eq(documentFiles.id, only.id));
+        }
         const now = new Date();
         await tx.update(recipients).set({ govcaSignedAt: now }).where(eq(recipients.id, me.id));
         me.govcaSignedAt = now;
@@ -414,7 +471,7 @@ export class FinalizerService {
             documentId,
             recipientId: me.id,
             docSha256: sha,
-            details: { previousFileSha256: sealed.sha256, signedFileSha256: sha, certificate: certificate.fingerprint, holder: certificate.holder, padesLevel: result.padesLevel, timestampSource: result.timestampSource, trustedTimestamp: result.signingTime },
+            details: { previousFileSha256: sealed.sha256, signedFileSha256: sha, ...(onlySha ? { documentOnlySha256: onlySha } : {}), certificate: certificate.fingerprint, holder: certificate.holder, padesLevel: result.padesLevel, timestampSource: result.timestampSource, trustedTimestamp: result.signingTime },
           },
           tx,
         );
@@ -423,10 +480,10 @@ export class FinalizerService {
         outbox.push(...mails.filter((m) => m.template === 'document-completed'));
       });
     } catch (e) {
-      if (newKey) await this.storage.remove(newKey).catch(() => undefined);
+      for (const k of newKeys) await this.storage.remove(k).catch(() => undefined);
       throw e;
     }
-    if (oldKey) await this.storage.remove(oldKey).catch(() => undefined); // the earlier version is superseded
+    for (const k of oldKeys) await this.storage.remove(k).catch(() => undefined); // the earlier versions are superseded
     for (const m of outbox) await this.email.enqueue(m);
     return { completed };
   }
