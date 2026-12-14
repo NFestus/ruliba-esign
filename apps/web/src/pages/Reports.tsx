@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, apiBytes } from '../api';
 import { useAuth } from '../auth';
+import { CleanupPanel } from '../components/DeleteDocument';
 import { Dialog, ErrorBox, Field, formatDate, PageHead } from '../components/ui';
 
 interface Summary {
@@ -179,6 +180,7 @@ export function ReportsPage() {
               </tbody>
             </table>
           </section>
+          {hasRole('ADMIN') && <CleanupPanel />}
         </div>
       )}
       {purging && (

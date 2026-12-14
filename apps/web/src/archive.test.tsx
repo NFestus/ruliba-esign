@@ -8,7 +8,7 @@ import { AuthProvider, useAuth } from './auth';
 import { DocumentViewPage } from './pages/documents/DocumentView';
 
 const me = { id: 'u1', email: 'buyer@ruliba.com', fullName: 'Grace Buyer', jobTitle: null, departmentId: null, roles: ['SENDER'], mfaEnabled: false, mfaMethod: null, mfaRequired: false, mustChangePassword: false };
-const session = { accessToken: 't', expiresIn: 600, idleExpiresAt: new Date(Date.now() + 1_800_000).toISOString(), sessionExpiresAt: new Date(Date.now() + 43_200_000).toISOString(), idleMinutes: 30, user: me };
+let session = { accessToken: 't', expiresIn: 600, idleExpiresAt: new Date(Date.now() + 1_800_000).toISOString(), sessionExpiresAt: new Date(Date.now() + 43_200_000).toISOString(), idleMinutes: 30, user: me };
 
 const doc = (over: object = {}) => ({
   id: 'd1',
@@ -89,7 +89,10 @@ function renderDoc() {
 }
 
 describe('archiving a document', () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    session = { ...session, user: me };
+  });
 
   it('archives a finished document after confirming, then returns to the list', async () => {
     const calls = serve({ '/documents/d1': () => doc(), '/documents/d1/archive': () => ({ archived: true }) });
@@ -119,5 +122,31 @@ describe('archiving a document', () => {
     expect(calls.find((c) => c.url.endsWith('/archive'))?.body).toEqual({ archived: false });
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Bring back to my lists' })).toBeNull());
     expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument();
+  });
+});
+
+describe('administrators deleting a document', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    session = { ...session, user: { ...me, roles: ['ADMIN'] } };
+  });
+
+  it('deletes a cancelled document only after a reason is given', async () => {
+    const calls = serve({ '/documents/d1': () => doc({ status: 'VOIDED', voidReason: 'Wrong supplier.', isSender: false }), '/cleanup/documents/d1/delete': () => ({ deleted: true }) });
+    renderDoc();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete document' }));
+    const confirm = screen.getByRole('button', { name: 'Delete for good' });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Sent by mistake' } });
+    fireEvent.click(confirm);
+    await screen.findByText('Documents list');
+    expect(calls.find((c) => c.url.endsWith('/cleanup/documents/d1/delete'))?.body).toEqual({ reason: 'Sent by mistake' });
+  });
+
+  it('never offers to delete a completed document', async () => {
+    serve({ '/documents/d1': () => doc({ isSender: false }) });
+    renderDoc();
+    await screen.findByText('Supply agreement');
+    expect(screen.queryByRole('button', { name: 'Delete document' })).toBeNull();
   });
 });

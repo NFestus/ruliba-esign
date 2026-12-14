@@ -45,6 +45,7 @@ export const EVENT_LABELS: Record<string, string> = {
   'verify.checked': 'Someone checked a copy',
   'document.voided': 'Cancelled the document',
   'document.draft_deleted': 'Deleted the draft',
+  'document.deleted': 'Deleted the document (administrator)',
   'document.upload_refused': 'Upload refused',
   'recipient.invited': 'Invited to sign',
   'recipient.reminded': 'Sent the link again',

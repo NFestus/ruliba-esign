@@ -7,6 +7,7 @@ import { Dialog, ErrorBox, Field, formatDate, PasswordField } from '../../compon
 import { eventLabel, FILE_LABEL, RECIPIENT_STATUS, SIGNER_COLOURS } from '../../labels';
 import { StatusBadge } from './DocumentTable';
 import { FolderSelect } from '../../components/Folders';
+import { ADMIN_DELETABLE, DeleteDocumentDialog } from '../../components/DeleteDocument';
 import { IconDownload } from '../../components/icons';
 import { DocFile, DocumentDetail } from './types';
 
@@ -36,6 +37,7 @@ export function DocumentViewPage() {
   const { user, hasRole } = useAuth();
   const q = useQuery({ queryKey: ['document', id], queryFn: () => api<DocumentDetail>(`/documents/${id}`) });
   const [voiding, setVoiding] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [reason, setReason] = useState('');
   const [approving, setApproving] = useState<'approve' | 'return' | null>(null);
   const [comment, setComment] = useState('');
@@ -203,6 +205,11 @@ export function DocumentViewPage() {
               Archive
             </button>
           )}
+          {hasRole('ADMIN') && ADMIN_DELETABLE.includes(d.status) && (
+            <button className="btn btn-danger" onClick={() => setDeleting(true)}>
+              Delete document
+            </button>
+          )}
           {['IN_PROGRESS', 'PENDING_APPROVAL'].includes(d.status) && d.isSender && (
             <button className="btn btn-danger" onClick={() => setVoiding(true)}>
               Cancel document
@@ -217,6 +224,13 @@ export function DocumentViewPage() {
         </div>
       )}
       {archiveM.error && <ErrorBox error={archiveM.error} />}
+      {deleting && (
+        <DeleteDocumentDialog
+          doc={d}
+          onClose={() => setDeleting(false)}
+          onDeleted={() => navigate('/documents', { replace: true, state: { notice: `“${d.title}” was deleted.` } })}
+        />
+      )}
       {d.archived && (
         <div className="alert alert-info row" style={{ justifyContent: 'space-between' }}>
           <span>You archived this document, so it is hidden from your lists. Nothing was deleted.</span>

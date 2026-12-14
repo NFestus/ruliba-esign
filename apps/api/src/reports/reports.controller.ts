@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Query, StreamableFile } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Query, StreamableFile } from '@nestjs/common';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
@@ -6,8 +6,14 @@ import { AuthUser, CurrentUser, Roles } from '../auth/decorators';
 import { Meta, RequestMeta } from '../common/request-meta';
 import { ZodPipe } from '../common/zod.pipe';
 import { Database, DbService } from '../db/db';
-import { documentFiles, documents, fieldValues, recipients } from '../db/schema';
+import { documentFiles, documents, fieldValues, recipients, users } from '../db/schema';
 import { StorageService } from '../files/storage.service';
+
+/** Unfinished documents an administrator may delete. Completed ones go only through the retention review. */
+const DELETABLE = ['VOIDED', 'DECLINED', 'EXPIRED'];
+/** Someone else's draft counts as abandoned after this many days without a change. */
+const OLD_DRAFT_DAYS = 30;
+const reasonSchema = z.object({ reason: z.string().trim().min(5, 'Give the reason, at least 5 characters.').max(500) });
 
 const range = (from?: string, to?: string) => {
   const ok = (v?: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
@@ -124,5 +130,83 @@ export class ReportsController {
     for (const f of files) await this.storage.remove(f.storageKey);
     for (const i of images) if (i.key) await this.storage.remove(i.key);
     return { purged: true, files: files.length };
+  }
+
+  /**
+   * Clean-up list: cancelled, declined and expired documents, and drafts unchanged for 30 days.
+   * Only titles and senders are shown; the documents themselves stay private.
+   */
+  @Roles('ADMIN')
+  @Get('cleanup/documents')
+  async cleanupList() {
+    return (
+      await this.db.execute(sql`
+        select d.id, d.title, d.status, d.reference_no, d.updated_at, u.full_name sender_name
+        from documents d join users u on u.id = d.sender_id
+        where d.status in ('VOIDED','DECLINED','EXPIRED')
+           or (d.status = 'DRAFT' and d.updated_at < now() - make_interval(days => ${OLD_DRAFT_DAYS}))
+        order by d.updated_at
+        limit 500`)
+    ).rows;
+  }
+
+  /**
+   * Permanently delete an unfinished document: its files, signature images, people and fields.
+   * The activity log keeps what it was, who deleted it, when and why, with the file fingerprints.
+   */
+  @Roles('ADMIN')
+  @Post('cleanup/documents/:id/delete')
+  @HttpCode(200)
+  async deleteUnfinished(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodPipe(reasonSchema)) body: z.infer<typeof reasonSchema>,
+    @CurrentUser() user: AuthUser,
+    @Meta() meta: RequestMeta,
+  ) {
+    const keys: string[] = [];
+    await this.db.transaction(async (tx) => {
+      const [doc] = await tx.select().from(documents).where(eq(documents.id, id)).for('update');
+      if (!doc) throw new NotFoundException('Document not found.');
+      const oldDraft = doc.status === 'DRAFT' && doc.updatedAt.getTime() < Date.now() - OLD_DRAFT_DAYS * 86_400_000;
+      if (!DELETABLE.includes(doc.status) && !oldDraft) {
+        throw new ConflictException(
+          doc.status === 'DRAFT'
+            ? `This draft was changed in the last ${OLD_DRAFT_DAYS} days. Its sender can delete it, or try again later.`
+            : 'Only cancelled, declined or expired documents can be deleted. Completed documents are deleted only through the retention review; a document still being signed must be cancelled first.',
+        );
+      }
+      const files = await tx.select().from(documentFiles).where(eq(documentFiles.documentId, id));
+      const images = await tx
+        .select({ key: fieldValues.imageKey })
+        .from(fieldValues)
+        .innerJoin(recipients, eq(recipients.id, fieldValues.recipientId))
+        .where(eq(recipients.documentId, id));
+      const people = await tx.select({ fullName: recipients.fullName, email: recipients.email, role: recipients.role, status: recipients.status }).from(recipients).where(eq(recipients.documentId, id));
+      const sender = await tx.query.users.findFirst({ where: eq(users.id, doc.senderId), columns: { fullName: true, email: true } });
+      keys.push(...files.map((f) => f.storageKey), ...images.flatMap((i) => (i.key ? [i.key] : [])));
+      await tx.delete(documentFiles).where(eq(documentFiles.documentId, id));
+      await tx.delete(documents).where(eq(documents.id, id)); // people, fields, values, folders, notifications go with it
+      await this.audit.record(
+        {
+          type: 'document.deleted',
+          meta,
+          actor: user,
+          documentId: id,
+          details: {
+            reason: body.reason,
+            title: doc.title,
+            status: doc.status,
+            referenceNo: doc.referenceNo,
+            sender: sender ? `${sender.fullName} <${sender.email}>` : null,
+            createdAt: doc.createdAt.toISOString(),
+            recipients: people,
+            files: files.map((f) => ({ kind: f.kind, name: f.fileName, sha256: f.sha256 })),
+          },
+        },
+        tx,
+      );
+    });
+    for (const k of keys) await this.storage.remove(k);
+    return { deleted: true };
   }
 }

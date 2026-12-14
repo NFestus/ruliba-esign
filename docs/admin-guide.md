@@ -146,6 +146,12 @@ A copy that has been printed and scanned, re-saved, or "printed to PDF" will not
 
 **Retention review** (bottom of Reports) lists completed documents older than the "keep for" period of their type. **Nothing is deleted automatically.** An administrator can **Delete files** with a reason (e.g. the retention decision reference): the PDFs are deleted for good; the record, fingerprints and activity log remain, so it is still on record that the document was signed. Never delete files of a document under dispute or legal hold.
 
+**Delete unfinished documents** (bottom of Reports, administrators only) lists cancelled, declined and expired documents, and drafts nobody has changed for 30 days. **Delete** asks for a reason (e.g. "sent by mistake", "duplicate", "test document") and then removes the document and its files for good, from everyone's lists. It cannot be undone. The activity log keeps what it was (title, status, reference, sender, people, file fingerprints), who deleted it, when and why. An administrator who can open such a document also sees **Delete document** on it.
+
+- Completed (signed) documents are never listed: they are deleted only through the retention review above.
+- A document still being signed must be cancelled first (by its sender, **Cancel document**).
+- Staff who only want a tidier list use **Archive** on a finished document; nothing is deleted (user guide 6b).
+
 ## 10. When something goes wrong
 
 | Symptom | Check |

@@ -1541,6 +1541,41 @@ paths:
       responses:
         '200':
           description: list
+  /cleanup/documents:
+    get:
+      summary: 'Administrators: cancelled, declined and expired documents, and drafts unchanged for 30 days (id, title, status, reference_no, updated_at, sender_name)'
+      responses:
+        '200':
+          description: List
+  /cleanup/documents/{id}/delete:
+    post:
+      summary: 'Administrators: permanently delete an unfinished document (cancelled, declined, expired, or a draft unchanged for 30 days). The activity log keeps a document.deleted event with the reason, what it was and the file fingerprints.'
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - reason
+              properties:
+                reason:
+                  type: string
+                  minLength: 5
+                  maxLength: 500
+      responses:
+        '200':
+          description: '{ deleted: true }'
+        '404':
+          description: Not found
+        '409':
+          description: Completed, still being signed, or a draft changed in the last 30 days
   /retention/{id}/purge:
     post:
       summary: 'Administrators: delete the stored files of a document past retention. Record, fingerprints and audit trail remain.'

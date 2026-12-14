@@ -6,6 +6,9 @@ import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import * as QRCode from 'qrcode';
 import request from 'supertest';
+import { eq } from 'drizzle-orm';
+import { DbService } from '../src/db/db';
+import { documents } from '../src/db/schema';
 import { EmailService } from '../src/email/email.service';
 import { activateAndSignIn, createApp, resetDatabase, signInFirstAdmin } from './helpers';
 
@@ -202,6 +205,42 @@ describe('Company stamps and personal folders', () => {
     await http.put(`/api/documents/${ids.doc}/archive`).set(sender).send({ archived: false }).expect(200);
     expect(await listed(sender, 'completed')).toContain(ids.doc);
     expect(await listed(sender, 'archived')).toEqual([]);
+  });
+
+  it('lets administrators delete unfinished documents for good, with a reason kept in the activity log', async () => {
+    const created = await http.post('/api/documents').set(sender).field('title', 'Sent by mistake').field('documentTypeId', frmId).attach('file', await samplePdf(), 'm.pdf').expect(201);
+    const id = created.body.id as string;
+    const r = await http.put(`/api/documents/${id}/recipients`).set(sender).send({ routingMode: 'SEQUENTIAL', recipients: [{ role: 'SIGNER', fullName: 'Eric Quarry', email: 'eric@nyamata.rw' }] }).expect(200);
+    await http.put(`/api/documents/${id}/fields`).set(sender).send({ fields: [{ recipientId: r.body.recipients[0].id, type: 'SIGNATURE', page: 1, x: 0.1, y: 0.7, width: 0.3, height: 0.06 }] }).expect(200);
+    await http.post(`/api/documents/${id}/send`).set(sender).send({}).expect(200);
+
+    // Not while it is still being signed, and never a completed one; only admins
+    await http.post(`/api/cleanup/documents/${id}/delete`).set(admin).send({ reason: 'Sent by mistake' }).expect(409);
+    await http.post(`/api/cleanup/documents/${ids.doc}/delete`).set(admin).send({ reason: 'Sent by mistake' }).expect(409);
+    await http.post(`/api/documents/${id}/void`).set(sender).send({ reason: 'Wrong supplier.' }).expect(200);
+    await http.post(`/api/cleanup/documents/${id}/delete`).set(sender).send({ reason: 'Sent by mistake' }).expect(403);
+    await http.get('/api/cleanup/documents').set(sender).expect(403);
+    await http.post(`/api/cleanup/documents/${id}/delete`).set(admin).send({ reason: 'x' }).expect(400);
+
+    const list = await http.get('/api/cleanup/documents').set(admin).expect(200);
+    expect(list.body.map((d: { id: string }) => d.id)).toContain(id);
+    expect(list.body.map((d: { id: string }) => d.id)).not.toContain(ids.doc);
+
+    await http.post(`/api/cleanup/documents/${id}/delete`).set(admin).send({ reason: 'Sent by mistake, duplicate of another contract' }).expect(200);
+    await http.get(`/api/documents/${id}`).set(sender).expect(404);
+    expect((await http.get('/api/documents?filter=all').set(sender)).body.some((d: { id: string }) => d.id === id)).toBe(false);
+    const events = await http.get(`/api/audit/events?documentId=${id}`).set(admin).expect(200);
+    const deleted = (events.body.items ?? events.body).find((e: { type: string }) => e.type === 'document.deleted');
+    expect(deleted.details).toMatchObject({ reason: 'Sent by mistake, duplicate of another contract', title: 'Sent by mistake', status: 'VOIDED' });
+    expect(deleted.details.files[0].sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect((await http.get('/api/audit/verify').set(admin).expect(200)).body).toMatchObject({ ok: true });
+
+    // Someone else's draft: only once nobody has changed it for 30 days
+    const draft = await http.post('/api/documents').set(other).field('title', 'Forgotten draft').field('documentTypeId', frmId).attach('file', await samplePdf(), 'f.pdf').expect(201);
+    await http.post(`/api/cleanup/documents/${draft.body.id}/delete`).set(admin).send({ reason: 'Abandoned draft' }).expect(409);
+    await app.get(DbService).db.update(documents).set({ updatedAt: new Date(Date.now() - 31 * 86_400_000) }).where(eq(documents.id, draft.body.id));
+    await http.post(`/api/cleanup/documents/${draft.body.id}/delete`).set(admin).send({ reason: 'Abandoned draft' }).expect(200);
+    await http.get(`/api/documents/${draft.body.id}`).set(other).expect(404);
   });
 
   it('lets administrators send a test email to check delivery', async () => {
