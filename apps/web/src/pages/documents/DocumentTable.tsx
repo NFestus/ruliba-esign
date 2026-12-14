@@ -4,7 +4,8 @@ import { Link } from 'react-router-dom';
 import { api } from '../../api';
 import { useAuth } from '../../auth';
 import { IconFile, IconSearch } from '../../components/icons';
-import { Empty } from '../../components/ui';
+import { Empty, ErrorBox } from '../../components/ui';
+import { ARCHIVABLE, MoveDialog, RowMenu, useListActions } from './DocActions';
 import { DOC_STATUS } from '../../labels';
 import { DocRow } from './types';
 
@@ -16,6 +17,7 @@ export const FILTERS = [
   { key: 'drafts', label: 'Drafts' },
   { key: 'declined', label: 'Declined' },
   { key: 'voided', label: 'Cancelled' },
+  { key: 'favorites', label: 'Favourites' },
   { key: 'archived', label: 'Archived' },
 ] as const;
 export type FilterKey = (typeof FILTERS)[number]['key'];
@@ -28,6 +30,7 @@ const EMPTY: Record<FilterKey, string> = {
   drafts: 'No drafts.',
   declined: 'No declined documents.',
   voided: 'No cancelled documents.',
+  favorites: 'No favourites yet. Choose Favourite in a document’s ⋯ menu.',
   archived: 'Nothing archived. Archive a finished document from its page to hide it from your lists.',
 };
 
@@ -75,6 +78,21 @@ export function DocumentTable({
   }, [q]);
   const extra = `${dept ? `&departmentId=${dept}` : ''}${from ? `&from=${from}` : ''}${to ? `&to=${to}` : ''}${folderId ? `&folderId=${folderId}` : ''}`;
   const docs = useQuery({ queryKey: ['documents', filter, debounced, extra], queryFn: () => api<DocRow[]>(`/documents?filter=${filter}&q=${encodeURIComponent(debounced)}${extra}`) });
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [moving, setMoving] = useState(false);
+  const [actionError, setActionError] = useState<unknown>(null);
+  const { archive } = useListActions();
+  // A new list starts with nothing ticked.
+  useEffect(() => setSelected(new Set()), [filter, debounced, extra]);
+  const picked = docs.data?.filter((d) => selected.has(d.id)) ?? [];
+  const archivable = picked.filter((d) => ARCHIVABLE.includes(d.status));
+  const toggle = (id: string) =>
+    setSelected((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
 
   return (
     <section className="panel" aria-label="Documents">
@@ -121,58 +139,99 @@ export function DocumentTable({
         </div>
       )}
       {docs.data && docs.data.length > 0 ? (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Document</th>
-              <th>Signers</th>
-              <th>Status</th>
-              <th>Updated</th>
-              <th>
-                <span className="sr-only">Action</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {docs.data.map((d) => (
-              <tr key={d.id}>
-                <td>
-                  <Link to={`/documents/${d.id}`} className="doc-link">
-                    <span className="doc-icon" aria-hidden="true">
-                      <IconFile width={18} height={18} />
-                    </span>
-                    <span>
-                      <b>{d.title}</b>
-                      <span className="sub">{d.referenceNo ?? (d.counterparty || `From ${d.senderName}`)}</span>
-                    </span>
-                  </Link>
-                </td>
-                <td className="small">{signers(d.recipients)}</td>
-                <td>{d.myAction === 'approve' ? <span className="badge badge-warn">Your approval</span> : d.waitingForMe ? <span className="badge badge-warn">Waiting for you</span> : <StatusBadge status={d.status} />}</td>
-                <td className="small">{when(d.updatedAt)}</td>
-                <td style={{ textAlign: 'right' }}>
-                  {d.myAction === 'approve' ? (
-                    <Link className="btn btn-primary btn-sm" to={`/documents/${d.id}`}>
-                      Review
-                    </Link>
-                  ) : d.waitingForMe ? (
-                    <Link className="btn btn-primary btn-sm" to={`/documents/${d.id}/sign`}>
-                      Sign
-                    </Link>
-                  ) : d.status === 'DRAFT' ? (
-                    <Link className="btn-link" to={`/documents/${d.id}/prepare`}>
-                      Continue
-                    </Link>
-                  ) : (
-                    <Link className="btn-link" to={`/documents/${d.id}`}>
-                      View
-                    </Link>
-                  )}
-                </td>
+        <>
+          {picked.length > 0 && (
+            <div className="bulk-bar" role="region" aria-label="Selected documents">
+              <b>Selected: {picked.length}</b>
+              <div className="row">
+                <button className="btn btn-primary btn-sm" onClick={() => setMoving(true)}>
+                  Move to folder
+                </button>
+                {archivable.length > 0 && (
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    disabled={archive.isPending}
+                    onClick={() => archive.mutate({ ids: archivable.map((d) => d.id), archived: filter !== 'archived' }, { onSuccess: () => setSelected(new Set()), onError: setActionError })}
+                  >
+                    {filter === 'archived' ? 'Bring back' : 'Archive'}
+                    {archivable.length < picked.length ? ` (${archivable.length} finished)` : ''}
+                  </button>
+                )}
+                <button className="btn-link" onClick={() => setSelected(new Set())}>
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+          <ErrorBox error={actionError} />
+          <table className="table doc-table">
+            <thead>
+              <tr>
+                <th className="check-col">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all"
+                    checked={picked.length === docs.data.length}
+                    ref={(el) => {
+                      if (el) el.indeterminate = picked.length > 0 && picked.length < docs.data!.length;
+                    }}
+                    onChange={(e) => setSelected(e.target.checked ? new Set(docs.data!.map((d) => d.id)) : new Set())}
+                  />
+                </th>
+                <th>Document</th>
+                <th>Status</th>
+                <th>Updated</th>
+                <th style={{ textAlign: 'right' }}>Actions</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {docs.data.map((d) => (
+                <tr key={d.id} className={selected.has(d.id) ? 'selected' : undefined}>
+                  <td className="check-col">
+                    <input type="checkbox" aria-label={`Select ${d.title}`} checked={selected.has(d.id)} onChange={() => toggle(d.id)} />
+                  </td>
+                  <td>
+                    <Link to={`/documents/${d.id}`} className="doc-link">
+                      <span className="doc-icon" aria-hidden="true">
+                        <IconFile width={18} height={18} />
+                      </span>
+                      <span>
+                        <b>
+                          {d.title}
+                          {d.favorite && (
+                            <span className="fav" title="Favourite" aria-label="Favourite">
+                              {' '}★
+                            </span>
+                          )}
+                        </b>
+                        <span className="sub">
+                          {d.referenceNo ?? (d.counterparty || `From ${d.senderName}`)} · {signers(d.recipients)}
+                        </span>
+                      </span>
+                    </Link>
+                  </td>
+                  <td>{d.myAction === 'approve' ? <span className="badge badge-warn">Your approval</span> : d.waitingForMe ? <span className="badge badge-warn">Waiting for you</span> : <StatusBadge status={d.status} />}</td>
+                  <td className="small">{when(d.updatedAt)}</td>
+                  <td>
+                    <div className="row-actions">
+                      {d.myAction === 'approve' ? (
+                        <Link className="btn btn-primary btn-sm" to={`/documents/${d.id}`}>
+                          Review
+                        </Link>
+                      ) : d.waitingForMe ? (
+                        <Link className="btn btn-primary btn-sm" to={`/documents/${d.id}/sign`}>
+                          Sign
+                        </Link>
+                      ) : null}
+                      <RowMenu d={d} onError={setActionError} />
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {moving && <MoveDialog ids={picked.map((d) => d.id)} onClose={() => setMoving(false)} onMoved={() => setSelected(new Set())} />}
+        </>
       ) : (
         <Empty icon={<IconFile width={28} height={28} />} title={docs.isLoading ? 'Loading…' : debounced ? `Nothing matches “${debounced}”.` : folderId && folderId !== 'none' ? 'This folder is empty. Open a document and choose this folder under Details.' : EMPTY[filter]}>
           {!docs.isLoading && filter === 'all' && !debounced && hasRole('SENDER') && <p>Upload a PDF or Word document to start. It takes about two minutes.</p>}

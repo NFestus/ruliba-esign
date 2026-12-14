@@ -12,7 +12,7 @@ import { AuthUser } from '../auth/decorators';
 import { sha256Hex } from '../common/crypto.service';
 import { RequestMeta } from '../common/request-meta';
 import { Database, DbService, Tx } from '../db/db';
-import { contacts, departments, documentFiles, documents, documentArchives, documentTypes, fields, folderDocuments, recipients, users } from '../db/schema';
+import { contacts, departments, documentFiles, documents, documentArchives, documentFavorites, documentTypes, fields, folderDocuments, recipients, users } from '../db/schema';
 import { ConverterService } from '../files/converter.service';
 import { ScannerService } from '../files/scanner.service';
 import { StorageService } from '../files/storage.service';
@@ -42,7 +42,7 @@ function detectKind(f: UploadedFile): Kind {
   throw new BadRequestException('Upload a PDF or a Word document (.docx or .doc).');
 }
 
-export const LIST_FILTERS = ['all', 'waiting', 'progress', 'completed', 'drafts', 'declined', 'voided', 'expired', 'archived'] as const;
+export const LIST_FILTERS = ['all', 'waiting', 'progress', 'completed', 'drafts', 'declined', 'voided', 'expired', 'archived', 'favorites'] as const;
 /** Finished documents a person may archive (hide from their own lists). */
 export const ARCHIVABLE_STATUSES = ['COMPLETED', 'DECLINED', 'VOIDED', 'EXPIRED'] as const;
 export type ListFilter = (typeof LIST_FILTERS)[number];
@@ -184,6 +184,7 @@ export class DocumentsService {
       voided: eq(documents.status, 'VOIDED'),
       expired: eq(documents.status, 'EXPIRED'),
       archived: undefined,
+      favorites: sql`exists (select 1 from ${documentFavorites} df where df.user_id = ${user.id} and df.document_id = ${documents.id})`,
     };
     // Archived documents appear only under "Archived"; every other list leaves them out.
     const archivedByMe = sql`exists (select 1 from ${documentArchives} da where da.user_id = ${user.id} and da.document_id = ${documents.id})`;
@@ -206,6 +207,8 @@ export class DocumentsService {
         waitingForMe: sql<boolean>`(${waitingForMe})`,
         myAction: sql<string | null>`(select case when r.role = 'APPROVER' then 'approve' else 'sign' end from ${recipients} r where r.document_id = ${documents.id} and (r.user_id = ${user.id} or r.email = ${user.email}) and r.status in ('SENT','VIEWED') and ${documents.status} in ('IN_PROGRESS','PENDING_APPROVAL') limit 1)`,
         departmentName: departments.name,
+        favorite: sql<boolean>`exists (select 1 from ${documentFavorites} df where df.user_id = ${user.id} and df.document_id = ${documents.id})`,
+        archived: sql<boolean>`(${archivedByMe})`,
         folderId: sql<string | null>`(select fd.folder_id from ${folderDocuments} fd where fd.user_id = ${user.id} and fd.document_id = ${documents.id})`,
       })
       .from(documents)
@@ -274,6 +277,7 @@ export class DocumentsService {
     return {
       ...d,
       isSender: d.senderId === user.id,
+      favorite: !!(await this.db.query.documentFavorites.findFirst({ where: and(eq(documentFavorites.userId, user.id), eq(documentFavorites.documentId, id)) })),
       archived: !!(await this.db.query.documentArchives.findFirst({ where: and(eq(documentArchives.userId, user.id), eq(documentArchives.documentId, id)) })),
       myFolderId: (await this.db.query.folderDocuments.findFirst({ where: and(eq(folderDocuments.userId, user.id), eq(folderDocuments.documentId, id)) }))?.folderId ?? null,
       recipients: d.recipients.map(({ accessTokenHash: _t, ...r }) => r),

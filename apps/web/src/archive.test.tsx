@@ -6,6 +6,7 @@ import { vi } from 'vitest';
 import { applySession } from './api';
 import { AuthProvider, useAuth } from './auth';
 import { DocumentViewPage } from './pages/documents/DocumentView';
+import { DocumentTable } from './pages/documents/DocumentTable';
 
 const me = { id: 'u1', email: 'buyer@ruliba.com', fullName: 'Grace Buyer', jobTitle: null, departmentId: null, roles: ['SENDER'], mfaEnabled: false, mfaMethod: null, mfaRequired: false, mustChangePassword: false };
 let session = { accessToken: 't', expiresIn: 600, idleExpiresAt: new Date(Date.now() + 1_800_000).toISOString(), sessionExpiresAt: new Date(Date.now() + 43_200_000).toISOString(), idleMinutes: 30, user: me };
@@ -148,5 +149,68 @@ describe('administrators deleting a document', () => {
     renderDoc();
     await screen.findByText('Supply agreement');
     expect(screen.queryByRole('button', { name: 'Delete document' })).toBeNull();
+  });
+});
+
+describe('the document list', () => {
+  const row = (over: object = {}) => ({
+    id: 'd1',
+    title: 'Supply agreement',
+    status: 'COMPLETED',
+    referenceNo: 'RC/PRO/2026/001',
+    counterparty: null,
+    updatedAt: '2026-12-02T08:00:00Z',
+    senderId: 'u1',
+    senderName: 'Grace Buyer',
+    waitingForMe: false,
+    myAction: null,
+    folderId: null,
+    favorite: false,
+    archived: false,
+    recipients: [],
+    ...over,
+  });
+  beforeEach(() => {
+    localStorage.clear();
+    session = { ...session, user: me };
+  });
+
+  it('ticks documents and archives only the finished ones from the bulk bar', async () => {
+    const calls = serve({ '/documents?filter=all&q=': () => [row(), row({ id: 'd2', title: 'Open contract', status: 'IN_PROGRESS' })] });
+    applySession(session);
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <AuthProvider>
+            <WhenSignedIn>
+              <DocumentTable filter="all" onFilter={() => {}} />
+            </WhenSignedIn>
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select all' }));
+    expect(screen.getByText('Selected: 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Archive (1 finished)' }));
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith('/archive')).map((c) => c.url)).toEqual([expect.stringContaining('/documents/d1/archive')]));
+    await waitFor(() => expect(screen.queryByText(/Selected:/)).toBeNull());
+  });
+
+  it('offers the right actions in each row menu', async () => {
+    serve({ '/documents?filter=all&q=': () => [row({ status: 'DRAFT', title: 'My draft' })] });
+    applySession(session);
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <AuthProvider>
+            <WhenSignedIn>
+              <DocumentTable filter="all" onFilter={() => {}} />
+            </WhenSignedIn>
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Actions for My draft' }));
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['View', 'Edit', 'Move to folder', 'Favourite', 'Download PDF']);
   });
 });

@@ -282,6 +282,17 @@ export const documentArchives = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.documentId] })],
 );
 
+/** Documents a person marked as a favourite (their own list only). */
+export const documentFavorites = pgTable(
+  'document_favorites',
+  {
+    userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    documentId: uuid('document_id').notNull().references(() => documents.id, { onDelete: 'cascade' }),
+    markedAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.documentId] })],
+);
+
 // ───────────────────────────── Set-up ─────────────────────────────
 
 export const settings = pgTable('settings', {

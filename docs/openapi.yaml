@@ -852,6 +852,7 @@ paths:
           - voided
           - expired
           - archived
+          - favorites
         description: Every filter except `archived` leaves out the documents I archived; `archived` lists only those.
       - in: query
         name: q
@@ -1722,6 +1723,26 @@ paths:
       responses:
         '200':
           description: '{ folderId }'
+  /documents/{id}/favorite:
+    put:
+      summary: Mark a document I can see as a favourite, or unmark it (my own lists only). List rows and the document carry favorite.
+      parameters:
+      - *id005
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - favorite
+              properties:
+                favorite:
+                  type: boolean
+      responses:
+        '200':
+          description: '{ favorite }'
+        '404':
+          description: Not found, or not a document I may see
   /documents/{id}/archive:
     put:
       summary: Archive a finished document I can see (hide it from my own lists), or bring it back. Nothing is deleted and nobody else's view changes.

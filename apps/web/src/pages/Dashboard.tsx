@@ -4,8 +4,10 @@ import { Link, useLocation } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { IconPlus } from '../components/icons';
-import { PageHead } from '../components/ui';
-import { DocumentTable, FilterKey } from './documents/DocumentTable';
+import { ErrorBox, PageHead } from '../components/ui';
+import { downloadPdf } from './documents/DocActions';
+import { DocumentTable, FILTERS, FilterKey, StatusBadge } from './documents/DocumentTable';
+import { DocRow } from './documents/types';
 import { Folder, FolderDialog, useFolders } from '../components/Folders';
 
 const TILES: { key: FilterKey; label: string; count: 'waiting' | 'progress' | 'completed' | 'drafts' }[] = [
@@ -14,6 +16,66 @@ const TILES: { key: FilterKey; label: string; count: 'waiting' | 'progress' | 'c
   { key: 'completed', label: 'Completed', count: 'completed' },
   { key: 'drafts', label: 'Drafts', count: 'drafts' },
 ];
+
+const shortDate = (d: string) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'Africa/Kigali' }).format(new Date(d));
+
+/** The latest documents, one line each, with the main link and a download. */
+function RecentDocuments({ filter }: { filter: FilterKey }) {
+  const { user } = useAuth();
+  const docs = useQuery({ queryKey: ['documents', filter, '', ''], queryFn: () => api<DocRow[]>(`/documents?filter=${filter}&q=`) });
+  const [error, setError] = useState<unknown>(null);
+  const label = FILTERS.find((f) => f.key === filter)?.label;
+  return (
+    <section aria-labelledby="recent-h">
+      <div className="recent-head">
+        <h2 id="recent-h">{filter === 'all' ? 'Recent documents' : label}</h2>
+        <Link to="/documents" className="btn-link">
+          View all →
+        </Link>
+      </div>
+      <ErrorBox error={docs.error ?? error} />
+      <div className="panel">
+        <ul className="recent">
+          {docs.data?.slice(0, 8).map((d) => {
+            const draft = d.status === 'DRAFT' && d.senderId === user?.id;
+            const canDownload = d.status !== 'AWAITING_STAMP' && d.status !== 'AWAITING_SIGNATURES';
+            return (
+              <li key={d.id}>
+                <span className="date">{shortDate(d.updatedAt)}</span>
+                <Link className="title" to={`/documents/${d.id}`}>
+                  {d.title}
+                </Link>
+                {d.myAction === 'approve' ? <span className="badge badge-warn">Your approval</span> : d.waitingForMe ? <span className="badge badge-warn">Waiting for you</span> : <StatusBadge status={d.status} />}
+                <span className="links">
+                  {d.waitingForMe && d.myAction === 'sign' ? (
+                    <Link className="btn-link" to={`/documents/${d.id}/sign`}>
+                      Sign
+                    </Link>
+                  ) : draft ? (
+                    <Link className="btn-link" to={`/documents/${d.id}/prepare`}>
+                      Edit
+                    </Link>
+                  ) : (
+                    <Link className="btn-link" to={`/documents/${d.id}`}>
+                      View
+                    </Link>
+                  )}
+                  {canDownload && (
+                    <button className="btn-link" onClick={() => downloadPdf(d).catch(setError)}>
+                      Download
+                    </button>
+                  )}
+                </span>
+              </li>
+            );
+          })}
+          {docs.data && !docs.data.length && <li className="muted">Nothing here yet.</li>}
+          {docs.isLoading && <li className="muted">Loading…</li>}
+        </ul>
+      </div>
+    </section>
+  );
+}
 
 export function DashboardPage() {
   const { user, hasRole } = useAuth();
@@ -42,7 +104,7 @@ export function DashboardPage() {
           </button>
         ))}
       </div>
-      <DocumentTable filter={filter} onFilter={setFilter} showFilters={['all', 'waiting', 'progress', 'completed', 'drafts']} />
+      <RecentDocuments filter={filter} />
     </>
   );
 }

@@ -1,11 +1,11 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
-import { archiveDocumentSchema, fileDocumentSchema, folderSchema } from '@ruliba/shared';
+import { archiveDocumentSchema, favoriteDocumentSchema, fileDocumentSchema, folderSchema } from '@ruliba/shared';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { AuthUser, CurrentUser } from '../auth/decorators';
 import { ZodPipe } from '../common/zod.pipe';
 import { Database, DbService } from '../db/db';
-import { documentArchives, folderDocuments, folders } from '../db/schema';
+import { documentArchives, documentFavorites, folderDocuments, folders } from '../db/schema';
 import { ARCHIVABLE_STATUSES, DocumentsService } from '../documents/documents.service';
 
 const duplicate = (e: unknown) => {
@@ -82,6 +82,15 @@ export class FoldersController {
       .values({ userId: user.id, documentId: id, folderId: body.folderId })
       .onConflictDoUpdate({ target: [folderDocuments.userId, folderDocuments.documentId], set: { folderId: body.folderId, filedAt: new Date() } });
     return { folderId: body.folderId };
+  }
+
+  /** Mark a document I can see as a favourite, or unmark it. Only my own lists change. */
+  @Put('documents/:id/favorite')
+  async favorite(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(favoriteDocumentSchema)) body: z.infer<typeof favoriteDocumentSchema>) {
+    await this.docs.get(user, id); // 404 unless this person may see the document
+    if (body.favorite) await this.db.insert(documentFavorites).values({ userId: user.id, documentId: id }).onConflictDoNothing();
+    else await this.db.delete(documentFavorites).where(and(eq(documentFavorites.userId, user.id), eq(documentFavorites.documentId, id)));
+    return { favorite: body.favorite };
   }
 
   /**

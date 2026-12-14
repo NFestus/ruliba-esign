@@ -207,6 +207,18 @@ describe('Company stamps and personal folders', () => {
     expect(await listed(sender, 'archived')).toEqual([]);
   });
 
+  it('lets each person mark favourites for their own lists', async () => {
+    const fav = async (who: Bearer) => (await http.get('/api/documents?filter=favorites').set(who)).body.map((d: { id: string; favorite: boolean }) => [d.id, d.favorite]);
+    await http.put(`/api/documents/${ids.doc}/favorite`).set(other).send({ favorite: true }).expect(404);
+    await http.put(`/api/documents/${ids.doc}/favorite`).set(sender).send({ favorite: true }).expect(200);
+    expect(await fav(sender)).toEqual([[ids.doc, true]]);
+    expect(await fav(fd)).toEqual([]);
+    expect((await http.get('/api/documents?filter=all').set(sender)).body.find((d: { id: string }) => d.id === ids.doc).favorite).toBe(true);
+    expect((await http.get(`/api/documents/${ids.doc}`).set(sender)).body.favorite).toBe(true);
+    await http.put(`/api/documents/${ids.doc}/favorite`).set(sender).send({ favorite: false }).expect(200);
+    expect(await fav(sender)).toEqual([]);
+  });
+
   it('lets administrators delete unfinished documents for good, with a reason kept in the activity log', async () => {
     const created = await http.post('/api/documents').set(sender).field('title', 'Sent by mistake').field('documentTypeId', frmId).attach('file', await samplePdf(), 'm.pdf').expect(201);
     const id = created.body.id as string;

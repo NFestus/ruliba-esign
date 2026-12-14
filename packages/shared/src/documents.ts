@@ -178,6 +178,8 @@ export const folderSchema = z.object({ name: z.string().trim().min(1, 'Name the 
 export const fileDocumentSchema = z.object({ folderId: z.string().uuid().nullable() });
 /** Archive a finished document (hide it from my lists) or bring it back. */
 export const archiveDocumentSchema = z.object({ archived: z.boolean() });
+/** Mark a document as a favourite in my lists, or unmark it. */
+export const favoriteDocumentSchema = z.object({ favorite: z.boolean() });
 
 /**
  * Consent to use electronic records and signatures, shown before a signer can fill any field.

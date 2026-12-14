@@ -106,6 +106,13 @@ Signed documents cannot be deleted: they are the evidence if a contract is ever 
 - To find it again, go to **Documents → Archived**. Open it and click **Bring back to my lists** to undo.
 - A draft is removed with **Delete draft**. A document still waiting for signatures is stopped with **Cancel document**, and can then be archived.
 
+## 6c. The document list
+
+- Each row has a **⋯** menu: **View**, **Edit** (your drafts), **Move to folder**, **Favourite**, **Archive** (finished documents) and **Download PDF** (the signed copy once completed, otherwise the document being signed). Administrators also see **Delete** on cancelled, declined and expired documents.
+- Tick the boxes on the left (or the box in the header for all) to **Move to folder** or **Archive** several documents at once. **Clear** removes the ticks.
+- **Favourites** shows the documents you starred; the star is yours alone.
+- The Dashboard shows your **Recent documents** with **View** / **Edit** and **Download**; **View all** opens Documents.
+
 ## 7. Check a document
 
 **Check a document** in the menu (or https://esign.ruliba.com/check, which anyone can use without signing in): upload a PDF to learn whether it is exactly a copy signed through eSign, unchanged. Send suppliers and banks this link if they want to confirm a contract.

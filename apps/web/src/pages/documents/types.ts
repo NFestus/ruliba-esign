@@ -100,6 +100,8 @@ export interface DocRow {
   waitingForMe: boolean;
   myAction: 'sign' | 'approve' | null;
   folderId: string | null;
+  favorite: boolean;
+  archived: boolean;
   departmentName?: string;
   recipients: { fullName: string; role: string; status: string; stepOrder: number }[];
 }
