@@ -178,6 +178,32 @@ describe('Company stamps and personal folders', () => {
     expect(doc.body.myFolderId).toBeNull();
   });
 
+  it('lets each person archive a finished document from their own lists without deleting it', async () => {
+    const listed = async (who: Bearer, filter = 'all') => (await http.get(`/api/documents?filter=${filter}`).set(who)).body.map((d: { id: string }) => d.id);
+    // Unfinished documents cannot be archived: a draft is deleted, a sent one is cancelled
+    const draft = await http.post('/api/documents').set(sender).field('title', 'Not sent yet').field('documentTypeId', frmId).attach('file', await samplePdf(), 'n.pdf').expect(201);
+    await http.put(`/api/documents/${draft.body.id}/archive`).set(sender).send({ archived: true }).expect(400);
+    // Someone who cannot see the document cannot archive it
+    await http.put(`/api/documents/${ids.doc}/archive`).set(other).send({ archived: true }).expect(404);
+
+    await http.put(`/api/documents/${ids.doc}/archive`).set(sender).send({ archived: true }).expect(200);
+    await http.put(`/api/documents/${ids.doc}/archive`).set(sender).send({ archived: true }).expect(200); // twice is fine
+    expect(await listed(sender)).not.toContain(ids.doc);
+    expect(await listed(sender, 'completed')).not.toContain(ids.doc);
+    expect(await listed(sender, 'archived')).toEqual([ids.doc]);
+    expect((await http.get('/api/documents/counts').set(sender)).body.completed).toBe(0);
+    // Still there: it opens, its files download, and Fiona (who signed it) still sees it
+    const doc = await http.get(`/api/documents/${ids.doc}`).set(sender).expect(200);
+    expect(doc.body).toMatchObject({ status: 'COMPLETED', archived: true });
+    expect(await listed(fd)).toContain(ids.doc);
+    expect((await http.get(`/api/documents/${ids.doc}`).set(fd)).body.archived).toBe(false);
+
+    // Bring it back
+    await http.put(`/api/documents/${ids.doc}/archive`).set(sender).send({ archived: false }).expect(200);
+    expect(await listed(sender, 'completed')).toContain(ids.doc);
+    expect(await listed(sender, 'archived')).toEqual([]);
+  });
+
   it('lets administrators send a test email to check delivery', async () => {
     await http.post('/api/settings/test-email').set(sender).send({ to: 'it@ruliba.com' }).expect(403);
     await http.post('/api/settings/test-email').set(admin).send({ to: 'not an email' }).expect(400);

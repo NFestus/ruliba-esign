@@ -98,6 +98,14 @@ On **Documents**, use **+ New folder** to make your own folders (e.g. "Supply co
 - A document can be in one of your folders at a time; choosing another folder moves it.
 - **Rename** or **Delete folder** appear when a folder is selected. Deleting a folder does not delete its documents.
 
+## 6b. Archive (hide old documents)
+
+Signed documents cannot be deleted: they are the evidence if a contract is ever disputed. To clear your lists, open a finished document (completed, declined, cancelled or expired) and click **Archive**.
+
+- It disappears from your lists and counts. Nothing is deleted, and colleagues and signers still see it as before.
+- To find it again, go to **Documents → Archived**. Open it and click **Bring back to my lists** to undo.
+- A draft is removed with **Delete draft**. A document still waiting for signatures is stopped with **Cancel document**, and can then be archived.
+
 ## 7. Check a document
 
 **Check a document** in the menu (or https://esign.ruliba.com/check, which anyone can use without signing in): upload a PDF to learn whether it is exactly a copy signed through eSign, unchanged. Send suppliers and banks this link if they want to confirm a contract.

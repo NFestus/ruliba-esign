@@ -268,6 +268,20 @@ export const folderDocuments = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.documentId] }), index('folder_documents_folder_idx').on(t.folderId)],
 );
 
+/**
+ * Finished documents a person has archived (hidden from their own lists). Nothing is deleted:
+ * the document, its files and its audit trail stay, and everyone else still sees it.
+ */
+export const documentArchives = pgTable(
+  'document_archives',
+  {
+    userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    documentId: uuid('document_id').notNull().references(() => documents.id, { onDelete: 'cascade' }),
+    archivedAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.documentId] })],
+);
+
 // ───────────────────────────── Set-up ─────────────────────────────
 
 export const settings = pgTable('settings', {

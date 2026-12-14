@@ -85,6 +85,18 @@ export function DocumentViewPage() {
     },
   });
 
+  const archiveM = useMutation({
+    mutationFn: (archived: boolean) => api<{ archived: boolean }>(`/documents/${id}/archive`, { method: 'PUT', body: { archived } }),
+    onSuccess: (r) => {
+      void qc.invalidateQueries({ queryKey: ['documents'] });
+      if (r.archived) navigate('/documents', { replace: true, state: { notice: 'Archived. It is hidden from your lists; find it under Archived.' } });
+      else {
+        setNotice('Back in your lists.');
+        refresh();
+      }
+    },
+  });
+
   if (q.error) return <ErrorBox error={q.error} />;
   const d = q.data;
   if (!d) return <p className="muted">Opening the document…</p>;
@@ -181,6 +193,16 @@ export function DocumentViewPage() {
               </button>
             </>
           )}
+          {!d.archived && ['COMPLETED', 'DECLINED', 'VOIDED', 'EXPIRED'].includes(d.status) && (
+            <button
+              className="btn btn-secondary"
+              title="Hide this document from your lists. Nothing is deleted, and other people still see it."
+              disabled={archiveM.isPending}
+              onClick={() => window.confirm('Archive this document? It will be hidden from your lists. Nothing is deleted: you can find it under All documents → Archived and bring it back at any time.') && archiveM.mutate(true)}
+            >
+              Archive
+            </button>
+          )}
           {['IN_PROGRESS', 'PENDING_APPROVAL'].includes(d.status) && d.isSender && (
             <button className="btn btn-danger" onClick={() => setVoiding(true)}>
               Cancel document
@@ -192,6 +214,15 @@ export function DocumentViewPage() {
       {d.status === 'DECLINED' && (
         <div className="alert alert-error">
           {signers.find((s) => s.status === 'DECLINED')?.fullName} declined: “{signers.find((s) => s.status === 'DECLINED')?.declineReason}”. To continue, correct the document and send a new one.
+        </div>
+      )}
+      {archiveM.error && <ErrorBox error={archiveM.error} />}
+      {d.archived && (
+        <div className="alert alert-info row" style={{ justifyContent: 'space-between' }}>
+          <span>You archived this document, so it is hidden from your lists. Nothing was deleted.</span>
+          <button className="btn btn-secondary" disabled={archiveM.isPending} onClick={() => archiveM.mutate(false)}>
+            Bring back to my lists
+          </button>
         </div>
       )}
       {d.status === 'VOIDED' && <div className="alert alert-warn">Cancelled by the sender: “{d.voidReason}”.</div>}

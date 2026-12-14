@@ -16,6 +16,7 @@ export const FILTERS = [
   { key: 'drafts', label: 'Drafts' },
   { key: 'declined', label: 'Declined' },
   { key: 'voided', label: 'Cancelled' },
+  { key: 'archived', label: 'Archived' },
 ] as const;
 export type FilterKey = (typeof FILTERS)[number]['key'];
 
@@ -27,6 +28,7 @@ const EMPTY: Record<FilterKey, string> = {
   drafts: 'No drafts.',
   declined: 'No declined documents.',
   voided: 'No cancelled documents.',
+  archived: 'Nothing archived. Archive a finished document from its page to hide it from your lists.',
 };
 
 export function StatusBadge({ status }: { status: string }) {

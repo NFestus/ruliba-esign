@@ -851,6 +851,8 @@ paths:
           - declined
           - voided
           - expired
+          - archived
+        description: Every filter except `archived` leaves out the documents I archived; `archived` lists only those.
       - in: query
         name: q
         schema:
@@ -1685,3 +1687,25 @@ paths:
       responses:
         '200':
           description: '{ folderId }'
+  /documents/{id}/archive:
+    put:
+      summary: Archive a finished document I can see (hide it from my own lists), or bring it back. Nothing is deleted and nobody else's view changes.
+      parameters:
+      - *id005
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - archived
+              properties:
+                archived:
+                  type: boolean
+      responses:
+        '200':
+          description: '{ archived }'
+        '400':
+          description: Only completed, declined, cancelled or expired documents can be archived
+        '404':
+          description: Not found, or not a document I may see

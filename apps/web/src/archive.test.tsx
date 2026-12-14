@@ -1,0 +1,123 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ReactNode, useEffect, useState } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { vi } from 'vitest';
+import { applySession } from './api';
+import { AuthProvider, useAuth } from './auth';
+import { DocumentViewPage } from './pages/documents/DocumentView';
+
+const me = { id: 'u1', email: 'buyer@ruliba.com', fullName: 'Grace Buyer', jobTitle: null, departmentId: null, roles: ['SENDER'], mfaEnabled: false, mfaMethod: null, mfaRequired: false, mustChangePassword: false };
+const session = { accessToken: 't', expiresIn: 600, idleExpiresAt: new Date(Date.now() + 1_800_000).toISOString(), sessionExpiresAt: new Date(Date.now() + 43_200_000).toISOString(), idleMinutes: 30, user: me };
+
+const doc = (over: object = {}) => ({
+  id: 'd1',
+  myFolderId: null,
+  archived: false,
+  title: 'Supply agreement',
+  status: 'COMPLETED',
+  referenceNo: 'RC/PRO/2026/001',
+  sensitivity: 'INTERNAL',
+  routingMode: 'SEQUENTIAL',
+  locale: 'en',
+  counterparty: null,
+  contractValue: null,
+  currency: null,
+  reminderEveryDays: null,
+  purgedAt: null,
+  emailSubject: null,
+  emailMessage: null,
+  expiresAt: null,
+  sentAt: '2026-12-01T08:00:00Z',
+  completedAt: '2026-12-02T08:00:00Z',
+  voidReason: null,
+  createdAt: '2026-12-01T08:00:00Z',
+  updatedAt: '2026-12-02T08:00:00Z',
+  isSender: true,
+  documentType: { code: 'FRM', name: 'Form', requiresApproval: false },
+  signatureLevel: 'PLATFORM',
+  department: { code: 'PRO', name: 'Procurement' },
+  sender: { id: 'u1', fullName: 'Grace Buyer', email: 'buyer@ruliba.com' },
+  recipients: [],
+  fields: [],
+  files: [],
+  events: [],
+  ...over,
+});
+
+function serve(routes: Record<string, () => unknown>, calls: { url: string; method?: string; body?: unknown }[] = []) {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      calls.push({ url: u, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (u.includes('/auth/refresh')) return new Response(JSON.stringify(session), { status: 200 });
+      const key = Object.keys(routes).find((k) => u.endsWith(k));
+      return new Response(JSON.stringify(key ? routes[key]() : []), { status: 200 });
+    }),
+  );
+  return calls;
+}
+
+function WhenSignedIn({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!user) return;
+    const t = setTimeout(() => setReady(true), 0);
+    return () => clearTimeout(t);
+  }, [user]);
+  return ready ? <>{children}</> : null;
+}
+
+function renderDoc() {
+  applySession(session);
+  return render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={['/documents/d1']}>
+        <AuthProvider>
+          <WhenSignedIn>
+            <Routes>
+              <Route path="/documents/:id" element={<DocumentViewPage />} />
+              <Route path="/documents" element={<p>Documents list</p>} />
+            </Routes>
+          </WhenSignedIn>
+        </AuthProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe('archiving a document', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('archives a finished document after confirming, then returns to the list', async () => {
+    const calls = serve({ '/documents/d1': () => doc(), '/documents/d1/archive': () => ({ archived: true }) });
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    renderDoc();
+    fireEvent.click(await screen.findByRole('button', { name: 'Archive' }));
+    await screen.findByText('Documents list');
+    expect(calls.find((c) => c.url.endsWith('/documents/d1/archive'))).toMatchObject({ method: 'PUT', body: { archived: true } });
+  });
+
+  it('offers no Archive button while a document is still in progress', async () => {
+    serve({ '/documents/d1': () => doc({ status: 'IN_PROGRESS', completedAt: null }) });
+    renderDoc();
+    await screen.findByText('Supply agreement');
+    expect(screen.queryByRole('button', { name: 'Archive' })).toBeNull();
+  });
+
+  it('shows an archived document with a button to bring it back', async () => {
+    let archived = true;
+    const calls = serve({
+      '/documents/d1': () => doc({ archived }),
+      '/documents/d1/archive': () => ((archived = false), { archived: false }),
+    });
+    renderDoc();
+    fireEvent.click(await screen.findByRole('button', { name: 'Bring back to my lists' }));
+    await screen.findByText('Back in your lists.');
+    expect(calls.find((c) => c.url.endsWith('/archive'))?.body).toEqual({ archived: false });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Bring back to my lists' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument();
+  });
+});

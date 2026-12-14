@@ -5,14 +5,14 @@ import {
   RecipientsInput,
   UpdateDocumentInput,
 } from '@ruliba/shared';
-import { and, asc, desc, eq, ilike, inArray, isNotNull, ne, or, SQL, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, isNotNull, ne, not, or, SQL, sql } from 'drizzle-orm';
 import path from 'node:path';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/decorators';
 import { sha256Hex } from '../common/crypto.service';
 import { RequestMeta } from '../common/request-meta';
 import { Database, DbService, Tx } from '../db/db';
-import { contacts, departments, documentFiles, documents, documentTypes, fields, folderDocuments, recipients, users } from '../db/schema';
+import { contacts, departments, documentFiles, documents, documentArchives, documentTypes, fields, folderDocuments, recipients, users } from '../db/schema';
 import { ConverterService } from '../files/converter.service';
 import { ScannerService } from '../files/scanner.service';
 import { StorageService } from '../files/storage.service';
@@ -42,7 +42,9 @@ function detectKind(f: UploadedFile): Kind {
   throw new BadRequestException('Upload a PDF or a Word document (.docx or .doc).');
 }
 
-export const LIST_FILTERS = ['all', 'waiting', 'progress', 'completed', 'drafts', 'declined', 'voided', 'expired'] as const;
+export const LIST_FILTERS = ['all', 'waiting', 'progress', 'completed', 'drafts', 'declined', 'voided', 'expired', 'archived'] as const;
+/** Finished documents a person may archive (hide from their own lists). */
+export const ARCHIVABLE_STATUSES = ['COMPLETED', 'DECLINED', 'VOIDED', 'EXPIRED'] as const;
 export type ListFilter = (typeof LIST_FILTERS)[number];
 
 @Injectable()
@@ -181,7 +183,11 @@ export class DocumentsService {
       declined: eq(documents.status, 'DECLINED'),
       voided: eq(documents.status, 'VOIDED'),
       expired: eq(documents.status, 'EXPIRED'),
+      archived: undefined,
     };
+    // Archived documents appear only under "Archived"; every other list leaves them out.
+    const archivedByMe = sql`exists (select 1 from ${documentArchives} da where da.user_id = ${user.id} and da.document_id = ${documents.id})`;
+    const archive = filter === 'archived' ? archivedByMe : not(archivedByMe);
     const pattern = q ? `%${q.replace(/[%_\\]/g, '')}%` : null;
     const search = pattern ? or(ilike(documents.title, pattern), ilike(documents.counterparty, pattern), ilike(documents.referenceNo, pattern)) : undefined;
     // Other people's drafts are never listed, even for auditors: a draft is not a document yet.
@@ -209,6 +215,7 @@ export class DocumentsService {
         and(
           visible,
           byFilter[filter],
+          archive,
           search,
           notOthersDrafts,
           opts.departmentId ? eq(documents.departmentId, opts.departmentId) : undefined,
@@ -267,6 +274,7 @@ export class DocumentsService {
     return {
       ...d,
       isSender: d.senderId === user.id,
+      archived: !!(await this.db.query.documentArchives.findFirst({ where: and(eq(documentArchives.userId, user.id), eq(documentArchives.documentId, id)) })),
       myFolderId: (await this.db.query.folderDocuments.findFirst({ where: and(eq(folderDocuments.userId, user.id), eq(folderDocuments.documentId, id)) }))?.folderId ?? null,
       recipients: d.recipients.map(({ accessTokenHash: _t, ...r }) => r),
       files: d.files.map(({ wrappedKey: _k, storageKey: _s, ...f }) => f),

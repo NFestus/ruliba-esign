@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { IconPlus } from '../components/icons';
@@ -52,6 +52,7 @@ export function DocumentsPage() {
   const qc = useQueryClient();
   const [filter, setFilter] = useState<FilterKey>('all');
   const [folderId, setFolderId] = useState<string>('');
+  const notice = (useLocation().state as { notice?: string } | null)?.notice;
   const [dialog, setDialog] = useState<Folder | 'new' | null>(null);
   const folders = useFolders();
   const current = folders.data?.find((f) => f.id === folderId);
@@ -76,6 +77,7 @@ export function DocumentsPage() {
           )
         }
       />
+      {notice && <div className="alert alert-ok" role="status">{notice}</div>}
       <section className="panel" aria-label="Folders" style={{ marginBottom: 16, paddingBottom: 14 }}>
         <div className="folders" role="group" aria-label="Folders">
           <button className="pill" aria-pressed={folderId === ''} onClick={() => setFolderId('')}>

@@ -56,6 +56,8 @@ export interface DocEvent {
 export interface DocumentDetail {
   id: string;
   myFolderId: string | null;
+  /** I archived it: hidden from my lists, shown under All documents → Archived. */
+  archived: boolean;
   title: string;
   status: string;
   referenceNo: string | null;

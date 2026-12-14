@@ -1,12 +1,12 @@
-import { Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
-import { fileDocumentSchema, folderSchema } from '@ruliba/shared';
+import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
+import { archiveDocumentSchema, fileDocumentSchema, folderSchema } from '@ruliba/shared';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { AuthUser, CurrentUser } from '../auth/decorators';
 import { ZodPipe } from '../common/zod.pipe';
 import { Database, DbService } from '../db/db';
-import { folderDocuments, folders } from '../db/schema';
-import { DocumentsService } from '../documents/documents.service';
+import { documentArchives, folderDocuments, folders } from '../db/schema';
+import { ARCHIVABLE_STATUSES, DocumentsService } from '../documents/documents.service';
 
 const duplicate = (e: unknown) => {
   const code = (e as { code?: string; cause?: { code?: string } }).code ?? (e as { cause?: { code?: string } }).cause?.code;
@@ -83,5 +83,22 @@ export class FoldersController {
       .onConflictDoUpdate({ target: [folderDocuments.userId, folderDocuments.documentId], set: { folderId: body.folderId, filedAt: new Date() } });
     return { folderId: body.folderId };
   }
-}
 
+  /**
+   * Archive a finished document (hide it from my lists) or bring it back. Only my own view changes:
+   * nothing is deleted, and everyone else still sees the document as before.
+   */
+  @Put('documents/:id/archive')
+  async archive(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(archiveDocumentSchema)) body: z.infer<typeof archiveDocumentSchema>) {
+    const doc = await this.docs.get(user, id); // 404 unless this person may see the document
+    if (!body.archived) {
+      await this.db.delete(documentArchives).where(and(eq(documentArchives.userId, user.id), eq(documentArchives.documentId, id)));
+      return { archived: false };
+    }
+    if (!(ARCHIVABLE_STATUSES as readonly string[]).includes(doc.status)) {
+      throw new BadRequestException('Only finished documents (completed, declined, cancelled or expired) can be archived. Cancel a document first, or delete a draft.');
+    }
+    await this.db.insert(documentArchives).values({ userId: user.id, documentId: id }).onConflictDoNothing();
+    return { archived: true };
+  }
+}

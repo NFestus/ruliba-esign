@@ -176,6 +176,8 @@ export const stampUpdateSchema = z.object({
 /** Personal folders: a person files documents they can see, for their own view only. */
 export const folderSchema = z.object({ name: z.string().trim().min(1, 'Name the folder.').max(80) });
 export const fileDocumentSchema = z.object({ folderId: z.string().uuid().nullable() });
+/** Archive a finished document (hide it from my lists) or bring it back. */
+export const archiveDocumentSchema = z.object({ archived: z.boolean() });
 
 /**
  * Consent to use electronic records and signatures, shown before a signer can fill any field.
