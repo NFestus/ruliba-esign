@@ -42,7 +42,7 @@ export function TemplatesPage() {
         <div className="tpl-grid">
           {q.data.map((t) => (
             <article key={t.id} className="panel tpl-card">
-              <h2 style={{ fontSize: 17 }}>{t.name}</h2>
+              <h2 style={{ fontSize: 'var(--fs-lg)' }}>{t.name}</h2>
               <span className="small muted">
                 {t.documentType.name}, {t.fieldCount} {t.fieldCount === 1 ? 'field' : 'fields'}, {t.departmentId ? 'your department' : 'every department'}
               </span>
