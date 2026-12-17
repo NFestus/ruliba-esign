@@ -5,6 +5,7 @@ import { api } from '../../api';
 import { useAuth } from '../../auth';
 import { IconFile, IconSearch } from '../../components/icons';
 import { Empty, ErrorBox } from '../../components/ui';
+import { canDeleteFromList, DeleteFromListDialog } from '../../components/DeleteDocument';
 import { ARCHIVABLE, MoveDialog, RowMenu, useListActions } from './DocActions';
 import { DOC_STATUS } from '../../labels';
 import { DocRow } from './types';
@@ -65,7 +66,7 @@ export function DocumentTable({
   extraFilters?: boolean;
   folderId?: string;
 }) {
-  const { hasRole } = useAuth();
+  const { hasRole, user } = useAuth();
   const [q, setQ] = useState('');
   const [dept, setDept] = useState('');
   const [from, setFrom] = useState('');
@@ -80,12 +81,14 @@ export function DocumentTable({
   const docs = useQuery({ queryKey: ['documents', filter, debounced, extra], queryFn: () => api<DocRow[]>(`/documents?filter=${filter}&q=${encodeURIComponent(debounced)}${extra}`) });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
   const { archive } = useListActions();
   // A new list starts with nothing ticked.
   useEffect(() => setSelected(new Set()), [filter, debounced, extra]);
   const picked = docs.data?.filter((d) => selected.has(d.id)) ?? [];
   const archivable = picked.filter((d) => ARCHIVABLE.includes(d.status));
+  const deletable = picked.filter((d) => canDeleteFromList(d, user?.id, hasRole('ADMIN')));
   const toggle = (id: string) =>
     setSelected((s) => {
       const n = new Set(s);
@@ -155,6 +158,11 @@ export function DocumentTable({
                   >
                     {filter === 'archived' ? 'Bring back' : 'Archive'}
                     {archivable.length < picked.length ? ` (${archivable.length} finished)` : ''}
+                  </button>
+                )}
+                {deletable.length > 0 && (
+                  <button className="btn btn-danger btn-sm" onClick={() => setDeleting(true)}>
+                    Delete{deletable.length < picked.length ? ` (${deletable.length})` : ''}
                   </button>
                 )}
                 <button className="btn-link" onClick={() => setSelected(new Set())}>
@@ -230,6 +238,7 @@ export function DocumentTable({
               ))}
             </tbody>
           </table>
+          {deleting && <DeleteFromListDialog docs={deletable} onClose={() => setDeleting(false)} onDeleted={() => (setDeleting(false), setSelected(new Set()))} />}
           {moving && <MoveDialog ids={picked.map((d) => d.id)} onClose={() => setMoving(false)} onMoved={() => setSelected(new Set())} />}
         </>
       ) : (

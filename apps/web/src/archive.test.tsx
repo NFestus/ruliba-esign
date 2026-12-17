@@ -211,6 +211,36 @@ describe('the document list', () => {
       </QueryClientProvider>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Actions for My draft' }));
-    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['View', 'Edit', 'Move to folder', 'Favourite', 'Download PDF']);
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['View', 'Edit', 'Move to folder', 'Favourite', 'Download PDF', 'Delete']);
+  });
+
+  it('deletes ticked drafts and, for administrators, cancelled ones with a reason', async () => {
+    session = { ...session, user: { ...me, roles: ['SENDER', 'ADMIN'] } };
+    const calls = serve({
+      '/documents?filter=all&q=': () => [row({ status: 'DRAFT', title: 'My draft' }), row({ id: 'd2', title: 'Wrong supplier', status: 'VOIDED' }), row({ id: 'd3', title: 'Signed one' })],
+      '/cleanup/documents/d2/delete': () => ({ deleted: true }),
+    });
+    applySession(session);
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <AuthProvider>
+            <WhenSignedIn>
+              <DocumentTable filter="all" onFilter={() => {}} />
+            </WhenSignedIn>
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select all' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete (2)' }));
+    const confirm = screen.getByRole('button', { name: 'Delete for good' });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Test documents' } });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(screen.queryByText(/Selected:/)).toBeNull());
+    expect(calls.find((c) => c.url.endsWith('/documents/d1') && c.method === 'DELETE')).toBeTruthy();
+    expect(calls.find((c) => c.url.endsWith('/cleanup/documents/d2/delete'))?.body).toEqual({ reason: 'Test documents' });
+    expect(calls.some((c) => c.url.includes('d3') && c.method)).toBe(false);
   });
 });

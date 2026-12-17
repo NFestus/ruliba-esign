@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, apiBytes } from '../../api';
 import { useAuth } from '../../auth';
-import { ADMIN_DELETABLE, DeleteDocumentDialog } from '../../components/DeleteDocument';
+import { canDeleteFromList, DeleteFromListDialog } from '../../components/DeleteDocument';
 import { useFolders } from '../../components/Folders';
 import { Dialog, ErrorBox } from '../../components/ui';
 import { DocRow } from './types';
@@ -131,11 +131,11 @@ export function RowMenu({ d, onError }: { d: DocRow; onError: (e: unknown) => vo
           {item(d.favorite ? 'Remove from favourites' : 'Favourite', () => favorite.mutate({ id: d.id, favorite: !d.favorite }, { onError }))}
           {ARCHIVABLE.includes(d.status) && item(d.archived ? 'Bring back to my lists' : 'Archive', () => archive.mutate({ ids: [d.id], archived: !d.archived }, { onError }))}
           {canDownload && item('Download PDF', () => downloadPdf(d).catch(onError))}
-          {hasRole('ADMIN') && ADMIN_DELETABLE.includes(d.status) && item('Delete', () => setDialog('delete'), true)}
+          {canDeleteFromList(d, user?.id, hasRole('ADMIN')) && item('Delete', () => setDialog('delete'), true)}
         </div>
       )}
       {dialog === 'move' && <MoveDialog ids={[d.id]} onClose={() => setDialog(null)} />}
-      {dialog === 'delete' && <DeleteDocumentDialog doc={d} onClose={() => setDialog(null)} onDeleted={() => setDialog(null)} />}
+      {dialog === 'delete' && <DeleteFromListDialog docs={[d]} onClose={() => setDialog(null)} onDeleted={() => setDialog(null)} />}
     </div>
   );
 }

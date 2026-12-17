@@ -108,8 +108,8 @@ Signed documents cannot be deleted: they are the evidence if a contract is ever 
 
 ## 6c. The document list
 
-- Each row has a **⋯** menu: **View**, **Edit** (your drafts), **Move to folder**, **Favourite**, **Archive** (finished documents) and **Download PDF** (the signed copy once completed, otherwise the document being signed). Administrators also see **Delete** on cancelled, declined and expired documents.
-- Tick the boxes on the left (or the box in the header for all) to **Move to folder** or **Archive** several documents at once. **Clear** removes the ticks.
+- Each row has a **⋯** menu: **View**, **Edit** (your drafts), **Move to folder**, **Favourite**, **Archive** (finished documents) and **Download PDF** (the signed copy once completed, otherwise the document being signed). **Delete** appears on your own drafts and, for administrators, on cancelled, declined and expired documents (with a reason for the activity log). Signed documents and documents still being signed are never deleted here.
+- Tick the boxes on the left (or the box in the header for all) to **Move to folder**, **Archive** or **Delete** several documents at once. Delete only takes the ticked documents you may delete; the button shows how many. **Clear** removes the ticks.
 - **Favourites** shows the documents you starred; the star is yours alone.
 - The Dashboard shows your **Recent documents** with **View** / **Edit** and **Download**; **View all** opens Documents.
 
