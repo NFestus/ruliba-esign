@@ -20,21 +20,18 @@ export function DeleteDocumentDialog({ doc, onClose, onDeleted }: { doc: { id: s
     },
   });
   return (
-    <Dialog title="Delete this document?" onClose={onClose}>
-      <p style={{ marginBottom: 12 }}>
-        “{doc.title}” and its files are deleted for good and disappear from everyone's lists. This cannot be undone. The activity log keeps a record of what it was, who deleted it
-        and why.
-      </p>
+    <Dialog title={`Delete “${doc.title}”?`} onClose={onClose}>
+      <p style={{ marginBottom: 12 }}>It will be removed for everyone. This can’t be undone.</p>
       <ErrorBox error={del.error} />
-      <Field label="Reason" id="del-why" hint="For example: sent by mistake, duplicate, test document.">
+      <Field label="Reason" id="del-why" hint="For example: sent by mistake, duplicate, test.">
         <textarea id="del-why" className="input" rows={2} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
       </Field>
       <div className="row-end">
         <button className="btn btn-secondary" onClick={onClose}>
-          Keep it
+          Cancel
         </button>
         <button className="btn btn-danger" disabled={reason.trim().length < 5 || del.isPending} onClick={() => del.mutate()}>
-          Delete for good
+          Delete
         </button>
       </div>
     </Dialog>
@@ -67,11 +64,8 @@ export function DeleteFromListDialog({ docs, onClose, onDeleted }: { docs: { id:
   });
   const one = docs.length === 1;
   return (
-    <Dialog title={one ? (docs[0].status === 'DRAFT' ? 'Delete this draft?' : 'Delete this document?') : `Delete ${docs.length} documents?`} onClose={onClose}>
-      <p style={{ marginBottom: 12 }}>
-        {one ? `“${docs[0].title}” and its files are` : 'These documents and their files are'} deleted for good. This cannot be undone.
-        {needsReason && ' They disappear from everyone’s lists; the activity log keeps a record of what was deleted, who deleted it and why.'}
-      </p>
+    <Dialog title={one ? `Delete “${docs[0].title}”?` : `Delete ${docs.length} documents?`} onClose={onClose}>
+      <p style={{ marginBottom: 12 }}>{needsReason ? 'It will be removed for everyone. ' : ''}This can’t be undone.</p>
       {!one && (
         <ul className="small" style={{ margin: '0 0 12px', paddingLeft: 18 }}>
           {docs.map((d) => (
@@ -83,16 +77,16 @@ export function DeleteFromListDialog({ docs, onClose, onDeleted }: { docs: { id:
       )}
       <ErrorBox error={del.error} />
       {needsReason && (
-        <Field label="Reason" id="del-many-why" hint="For example: sent by mistake, duplicate, test document.">
+        <Field label="Reason" id="del-many-why" hint="For example: sent by mistake, duplicate, test.">
           <textarea id="del-many-why" className="input" rows={2} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
         </Field>
       )}
       <div className="row-end">
         <button className="btn btn-secondary" onClick={onClose}>
-          Keep {one ? 'it' : 'them'}
+          Cancel
         </button>
         <button className="btn btn-danger" disabled={(needsReason && reason.trim().length < 5) || del.isPending} onClick={() => del.mutate()}>
-          Delete for good
+          Delete
         </button>
       </div>
     </Dialog>

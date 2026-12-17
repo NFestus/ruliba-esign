@@ -136,7 +136,7 @@ describe('administrators deleting a document', () => {
     const calls = serve({ '/documents/d1': () => doc({ status: 'VOIDED', voidReason: 'Wrong supplier.', isSender: false }), '/cleanup/documents/d1/delete': () => ({ deleted: true }) });
     renderDoc();
     fireEvent.click(await screen.findByRole('button', { name: 'Delete document' }));
-    const confirm = screen.getByRole('button', { name: 'Delete for good' });
+    const confirm = screen.getByRole('button', { name: /^Delete$/ });
     expect(confirm).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Sent by mistake' } });
     fireEvent.click(confirm);
@@ -234,7 +234,7 @@ describe('the document list', () => {
     );
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Select all' }));
     fireEvent.click(screen.getByRole('button', { name: 'Delete (2)' }));
-    const confirm = screen.getByRole('button', { name: 'Delete for good' });
+    const confirm = screen.getByRole('button', { name: /^Delete$/ });
     expect(confirm).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Test documents' } });
     fireEvent.click(confirm);
