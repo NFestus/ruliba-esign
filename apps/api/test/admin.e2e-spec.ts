@@ -1,10 +1,13 @@
 import { INestApplication } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+import Redis from 'ioredis';
 import request from 'supertest';
-import { createDb } from '../src/db/db';
+import { WORKER_HEARTBEAT_KEY } from '../src/common/heartbeat';
+import { createDb, DbService } from '../src/db/db';
+import { notifications } from '../src/db/schema';
 import { ReferenceService } from '../src/reference/reference.service';
 import { AuditService } from '../src/audit/audit.service';
-import { EmailService } from '../src/email/email.service';
+import { EmailService, redisConnection } from '../src/email/email.service';
 import { activateAndSignIn, activationToken, createApp, resetDatabase, signInFirstAdmin, STAFF_PASSWORD } from './helpers';
 
 describe('Administration, roles and evidence', () => {
@@ -195,5 +198,34 @@ describe('Administration, roles and evidence', () => {
   it('reports health without needing sign-in', async () => {
     const res = await http.get('/api/health').expect(200);
     expect(res.body).toEqual({ status: 'up', checks: { database: true, queue: true } });
+  });
+
+  it('reports the worker and email delivery to an outside monitor, without affecting the basic check', async () => {
+    const redis = new Redis(redisConnection(process.env.REDIS_URL!));
+    const { db } = app.get(DbService);
+    try {
+      await redis.del(WORKER_HEARTBEAT_KEY);
+      await db.execute(sql`update notifications set status = 'SENT' where channel = 'EMAIL'`);
+      // Worker stopped: the full check is down, the basic one (used by Docker) stays up.
+      let res = await http.get('/api/health/full').expect(503);
+      expect(res.body.checks).toEqual({ database: true, queue: true, worker: false, email: true });
+      await http.get('/api/health').expect(200);
+
+      await redis.set(WORKER_HEARTBEAT_KEY, new Date().toISOString(), 'EX', 60);
+      res = await http.get('/api/health/full').expect(200);
+      expect(res.body).toEqual({ status: 'up', checks: { database: true, queue: true, worker: true, email: true } });
+
+      // An email that failed in the last hour, then one stuck in the queue for 20 minutes.
+      const [n] = await db.select({ id: notifications.id }).from(notifications).where(eq(notifications.channel, 'EMAIL')).limit(1);
+      await db.update(notifications).set({ status: 'FAILED', createdAt: new Date() }).where(eq(notifications.id, n.id));
+      expect((await http.get('/api/health/full').expect(503)).body.checks.email).toBe(false);
+      await db.update(notifications).set({ status: 'QUEUED', createdAt: new Date(Date.now() - 20 * 60_000) }).where(eq(notifications.id, n.id));
+      expect((await http.get('/api/health/full').expect(503)).body.checks.email).toBe(false);
+      await db.update(notifications).set({ status: 'SENT' }).where(eq(notifications.id, n.id));
+      await http.get('/api/health/full').expect(200);
+    } finally {
+      await redis.del(WORKER_HEARTBEAT_KEY);
+      redis.disconnect();
+    }
   });
 });

@@ -256,6 +256,16 @@ paths:
           description: up
         '503':
           description: database or queue down
+  /health/full:
+    get:
+      summary: Up/down check for an outside uptime monitor (not for Docker)
+      description: Also down when the background worker has not reported in for 3 minutes, an email failed in the last hour, or one has been queued for more than 15 minutes. Returns only yes/no per part.
+      security: []
+      responses:
+        '200':
+          description: 'up: {"status":"up","checks":{"database":true,"queue":true,"worker":true,"email":true}}'
+        '503':
+          description: one or more parts down; the failing parts are false in checks
   /auth/login:
     post:
       summary: Sign in with email and password (10 tries per minute per IP)

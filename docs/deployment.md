@@ -195,6 +195,18 @@ For production, pin `node`, `caddy`, `postgres` and `redis` images to a digest (
 
 ## 10. Monitoring
 
-- `https://esign.ruliba.com/api/health` returns `{"status":"up"}`. Add it to the uptime monitor already used for Ruliba's other services.
+- `https://esign.ruliba.com/api/health` returns `{"status":"up"}` when the database and Redis answer. Docker and Dokploy use it to start the website; leave it as it is.
+- **Point the outside uptime monitor at `https://esign.ruliba.com/api/health/full`.** It answers `200` with `{"status":"up","checks":{"database":true,"queue":true,"worker":true,"email":true}}`, and `503` with the failing part set to `false` when:
+  - `worker`: the background worker has not reported in for 3 minutes (stopped or crashed: no emails, reminders, sealing retries);
+  - `email`: an email failed in the last hour, or one has waited in the queue for more than 15 minutes (mail server, Resend or Graph refusing);
+  - `database` / `queue`: PostgreSQL or Redis do not answer.
+  It shows only yes/no per part: no versions, counts or addresses. A stopped worker does not make Docker restart or hide the website.
+- **Setting up the monitor (UptimeRobot, free plan; any similar service works):**
+  1. Sign up at uptimerobot.com with an IT mailbox (not a personal one).
+  2. **Add New Monitor** → type **HTTP(s)** → URL `https://esign.ruliba.com/api/health/full` → interval **5 minutes**.
+  3. Alert contacts: the IT mailbox, and a phone number for SMS if the plan allows. Add a second person.
+  4. Optional: **Keyword** monitor on the same URL looking for `"status":"up"`.
+  5. Test it: stop the worker in Dokploy for 5 minutes, check that the alert arrives, start it again and check the "back up" message.
+- **When an alert arrives:** open the URL in a browser to see which part is `false`. `worker`: restart the worker service in Dokploy and read its log. `email`: Settings → Email → **Send a test email**, and read the worker log for the error. `database` / `queue`: check those containers in Dokploy.
 - The worker checks the audit chain nightly at 02:15 and emails the fingerprint to `AUDIT_ANCHOR_EMAIL`. A `system.audit_chain_broken` entry in the activity log, or an email saying CHECK FAILED, means stop and investigate.
 - Disk space: alert at 80%.

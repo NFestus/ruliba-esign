@@ -3,6 +3,8 @@ import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
 import { Queue, Worker } from 'bullmq';
 import { eq } from 'drizzle-orm';
+import Redis from 'ioredis';
+import { WORKER_HEARTBEAT_EVERY_MS, WORKER_HEARTBEAT_KEY, WORKER_HEARTBEAT_TTL_S } from './common/heartbeat';
 import { AuditService } from './audit/audit.service';
 import { CryptoService } from './common/crypto.service';
 import { loadConfig } from './config';
@@ -104,8 +106,17 @@ async function main() {
     { connection },
   );
 
+  // "Still running" signal for /api/health/full (an outside monitor alerts IT when it stops).
+  const heartbeatRedis = new Redis(connection);
+  const beat = () => heartbeatRedis.set(WORKER_HEARTBEAT_KEY, new Date().toISOString(), 'EX', WORKER_HEARTBEAT_TTL_S).catch((e: Error) => log.warn(`Heartbeat not written: ${e.message}`));
+  await beat();
+  const heartbeat = setInterval(beat, WORKER_HEARTBEAT_EVERY_MS);
+
   log.log(`Worker started; email via ${transport.name}, SMS via ${smsTransport.name}`);
   const stop = async () => {
+    clearInterval(heartbeat);
+    await heartbeatRedis.del(WORKER_HEARTBEAT_KEY).catch(() => undefined);
+    heartbeatRedis.disconnect();
     await Promise.allSettled([emailWorker.close(), smsWorker.close(), maintenanceWorker.close(), maintenance.close(), email.onModuleDestroy()]);
     await pool.end();
     process.exit(0);
