@@ -1,6 +1,6 @@
 import { FIELD_LABELS } from '@ruliba/shared';
-import { useEffect, useMemo, useState } from 'react';
-import { ApiError, signApi } from '../../api';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { ApiError, apiUpload, signApi } from '../../api';
 import { PdfPages } from '../../components/PdfPages';
 import { SignatureMethod, SignaturePad } from '../../components/SignaturePad';
 import { StampOption, StampPicker } from '../../components/StampPicker';
@@ -29,6 +29,10 @@ interface SessionView {
   govcaAvailable?: boolean;
   /** Staff must sign with their GovCA certificate: password asked at "Finish signing". */
   govcaRequired?: boolean;
+  /** Staff signers may choose to sign with their GovCA certificate (RISA's software runs on the server). */
+  govcaOffered?: boolean;
+  /** The signer's registered certificate that can sign now. */
+  govcaCertificate?: { holderName: string; notAfter: string } | null;
 }
 
 type Value = { value?: string; image?: string; method?: SignatureMethod; stampId?: string };
@@ -52,9 +56,7 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState('');
   const [stamps, setStamps] = useState<StampOption[]>([]);
-  const [govca, setGovca] = useState(false);
-  const [askPassword, setAskPassword] = useState(false);
-  const [govcaPassword, setGovcaPassword] = useState('');
+  const [choosing, setChoosing] = useState(false);
 
   useEffect(() => {
     s.get<SessionView>('').then((v) => {
@@ -119,11 +121,14 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
     else (document.querySelector(`[data-field="${f.id}"] input, [data-field="${f.id}"] select`) as HTMLElement | null)?.focus();
   }
 
-  async function finish() {
-    if (view?.govcaRequired && !govcaPassword) {
-      setAskPassword(true);
-      return;
-    }
+  /** "Finish signing": staff who may sign with their GovCA certificate first choose how to sign. */
+  function finish() {
+    if (view?.govcaRequired || view?.govcaOffered) setChoosing(true);
+    else complete().catch(() => undefined); // the error shows in the bar
+  }
+
+  /** Sends the signature. With `govca`, the certificate password goes along once and is not kept. */
+  async function complete(govca?: { password: string }) {
     setBusy(true);
     setError(null);
     try {
@@ -131,15 +136,14 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
         values: view!.fields
           .filter((f) => !['NAME', 'DATE_SIGNED'].includes(f.type))
           .map((f) => ({ fieldId: f.id, value: f.type === 'CHECKBOX' ? String(values[f.id]?.value === 'true') : (values[f.id]?.value ?? null), image: f.type === 'STAMP' && values[f.id]?.stampId ? null : (values[f.id]?.image ?? null), method: values[f.id]?.method ?? null, stampId: values[f.id]?.stampId ?? null })),
-        govca: view?.govcaAvailable && !view.govcaRequired ? govca : undefined,
-        govcaPassword: view?.govcaRequired ? govcaPassword : undefined,
+        govca: govca ? true : undefined,
+        govcaPassword: govca?.password,
       });
-      setGovcaPassword('');
       onFinished(r);
     } catch (e) {
-      setGovcaPassword(''); // never kept after a try
       setError(e);
       setBusy(false);
+      throw e;
     }
   }
 
@@ -262,12 +266,6 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
               Decline
             </button>
             {!todo.length && view.govcaRequired && <span className="small muted govca-choice">You sign with your GovCA certificate: you will type its password.</span>}
-            {!todo.length && view.govcaAvailable && !view.govcaRequired && (
-              <label className="small govca-choice">
-                <input type="checkbox" checked={govca} onChange={(e) => setGovca(e.target.checked)} /> Also add my GovCA digital signature
-                <span className="muted"> (you type your certificate password once everyone has signed)</span>
-              </label>
-            )}
             {todo.length ? (
               <button className="btn btn-secondary" onClick={next}>
                 Next field
@@ -282,44 +280,15 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
         </div>
       )}
 
-      {askPassword && (
-        <Dialog title="Sign with your GovCA certificate" onClose={() => setAskPassword(false)}>
-          {view.govcaAvailable ? (
-            <form
-              className="stack"
-              onSubmit={(e) => {
-                e.preventDefault();
-                setAskPassword(false);
-                void finish();
-              }}
-            >
-              <p className="small">
-                Ruliba requires staff to sign with their personal GovCA certificate. Type the password of the certificate you added under Settings, My signature. It is checked with GovCA and not kept.
-              </p>
-              <PasswordField label="Certificate password" autoComplete="off" value={govcaPassword} onChange={(e) => setGovcaPassword(e.target.value)} required autoFocus />
-              <div className="row-end">
-                <button type="button" className="btn" onClick={() => setAskPassword(false)}>
-                  Cancel
-                </button>
-                <button className="btn btn-primary" disabled={!govcaPassword}>
-                  Sign
-                </button>
-              </div>
-            </form>
-          ) : (
-            <div className="stack">
-              <p>Ruliba requires staff to sign with their personal GovCA certificate, and you have not added yours yet.</p>
-              <p className="small">
-                Add the certificate file (.pfx) RISA gave you under <a href="/settings/signature">Settings, My signature</a>, then come back to sign. If you have no certificate yet, ask the sender to let you sign without it.
-              </p>
-              <div className="row-end">
-                <button className="btn" onClick={() => setAskPassword(false)}>
-                  Close
-                </button>
-              </div>
-            </div>
-          )}
-        </Dialog>
+      {choosing && (
+        <SignMethodDialog
+          required={!!view.govcaRequired}
+          certificate={view.govcaCertificate ?? null}
+          onClose={() => setChoosing(false)}
+          onSign={async (govca) => {
+            await complete(govca);
+          }}
+        />
       )}
 
       {pad?.type === 'STAMP' && (
@@ -370,5 +339,101 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
         </Dialog>
       )}
     </div>
+  );
+}
+
+/**
+ * Staff, at "Finish signing": sign with the eSign signature they placed, or with their personal GovCA
+ * certificate (.pfx). With the certificate, its password is typed here, checked with GovCA and not kept.
+ * Someone who has not added a certificate yet can add it here and sign in one go.
+ */
+function SignMethodDialog({
+  required,
+  certificate,
+  onClose,
+  onSign,
+}: {
+  required: boolean;
+  certificate: { holderName: string; notAfter: string } | null;
+  onClose: () => void;
+  onSign: (govca?: { password: string }) => Promise<void>;
+}) {
+  const [method, setMethod] = useState<'esign' | 'govca'>(required || certificate ? 'govca' : 'esign');
+  const [password, setPassword] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [cert, setCert] = useState(certificate);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const until = (d: string) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Kigali' }).format(new Date(d));
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      if (method === 'govca' && !cert) {
+        // Add the certificate to the person's account first (GovCA checks it), then sign with it.
+        const form = new FormData();
+        form.append('password', password);
+        form.append('file', file!);
+        const added = await apiUpload<{ certificate: { holderName: string; notAfter: string } | null }>('/govca/my-certificate', form, 'PUT');
+        setCert(added.certificate);
+      }
+      await onSign(method === 'govca' ? { password } : undefined);
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+    } finally {
+      setPassword(''); // never kept after a try
+    }
+  }
+
+  const ready = method === 'esign' || (!!password && (!!cert || !!file));
+  return (
+    <Dialog title={required ? 'Sign with your GovCA certificate' : 'How would you like to sign?'} onClose={onClose}>
+      <form onSubmit={submit}>
+        {required && <p className="small">Ruliba requires staff to sign with their personal GovCA certificate.</p>}
+        <ErrorBox error={error} />
+        <div className="sign-methods" role="radiogroup" aria-label="How to sign">
+          {!required && (
+            <label className={`sign-method ${method === 'esign' ? 'on' : ''}`}>
+              <input type="radio" name="method" checked={method === 'esign'} onChange={() => setMethod('esign')} />
+              <span>
+                <b>My eSign signature</b>
+                <span className="small muted">The signature you placed on the document.</span>
+              </span>
+            </label>
+          )}
+          <label className={`sign-method ${method === 'govca' ? 'on' : ''}`}>
+            <input type="radio" name="method" checked={method === 'govca'} onChange={() => setMethod('govca')} />
+            <span>
+              <b>My GovCA certificate</b>
+              <span className="small muted">
+                {cert ? `${cert.holderName}, valid until ${until(cert.notAfter)}` : 'Not added yet: add your .pfx file below.'} Adds a digital signature from Rwanda's national PKI.
+              </span>
+            </span>
+          </label>
+        </div>
+        {method === 'govca' && (
+          <div className="stack" style={{ marginTop: 12 }}>
+            {!cert && (
+              <Field label="Certificate file (.pfx or .p12)" id="sign-pfx" hint="The file RISA gave you. It is kept encrypted in your account (Settings, My signature) for next time.">
+                <input id="sign-pfx" type="file" className="input" accept=".pfx,.p12,application/x-pkcs12" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+              </Field>
+            )}
+            <PasswordField label="Certificate password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus={!!cert} />
+            <p className="small muted">eSign checks it with GovCA now and does not keep it.</p>
+          </div>
+        )}
+        <div className="row-end">
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button className="btn btn-primary" disabled={busy || !ready}>
+            {busy ? 'Signing…' : 'Sign'}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }

@@ -422,6 +422,20 @@ export class GovcaService {
   }
 
   /** Whether this person can choose to add a GovCA signature when signing (a registered, unexpired certificate). */
+  /** For the signing screen: the person's certificate that can sign now (name and end date), if any. */
+  async usablePersonalCertificate(userId: string) {
+    const c = await this.personalCertificate(userId);
+    return c && c.notAfter > new Date() ? { holderName: c.holderName, notAfter: c.notAfter } : null;
+  }
+
+  /** Whether RISA's signing software runs on this server (GovCA signing can be offered). */
+  async softwareAvailable(): Promise<boolean> {
+    return this.sdk().then(
+      () => true,
+      () => false,
+    );
+  }
+
   async hasUsablePersonalCertificate(userId: string) {
     const c = await this.personalCertificate(userId);
     return !!c && c.notAfter > new Date();

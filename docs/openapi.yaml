@@ -1420,7 +1420,7 @@ paths:
           description: Status
   /govca/personal-required:
     put:
-      summary: 'Administrators: require every staff signer to sign with their own GovCA certificate ({ required }). Then /sign/session/complete needs govcaPassword from staff signers (checked against their registered certificate and with GovCA; never stored).'
+      summary: 'Administrators: require every staff signer to sign with their own GovCA certificate ({ required }). Then /sign/session/complete needs govcaPassword from staff signers (also needed whenever a signer sends govca: true) (checked against their registered certificate and with GovCA; never stored).'
       responses:
         '200':
           description: Status (personalRequired)

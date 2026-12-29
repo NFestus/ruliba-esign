@@ -19,7 +19,7 @@ const PASSWORD = 'Organisation-PFX-password';
 function fakeSdk() {
   const calls = { certify: [] as { what: string; size: number }[], sign: [] as string[], authenticate: 0 };
   /** Set to make GovCA report every certificate as revoked (as if RISA withdrew it after registration). */
-  const state = { revoked: false };
+  const state = { revoked: false, signFails: false };
   const der = (pfx: Buffer) => (['IND:', 'REV:'].includes(pfx.subarray(0, 4).toString()) ? pfx.subarray(4) : pfx);
   const open = (pfx: Buffer, password: string) => {
     if (password !== PASSWORD) throw new GovcaError('WRONG_PASSWORD', 'wrong password');
@@ -52,6 +52,7 @@ function fakeSdk() {
       return { document: Buffer.concat([document, Buffer.from('\n%GovCA-certified\n')]), certified: true, padesLevel: 'B-LT', signingTime: new Date().toISOString(), timestampSource: 'TSA' };
     },
     sign: async (document, pfx, password, signerId) => {
+      if (state.signFails) throw new GovcaError('TSA_UNAVAILABLE', 'busy');
       open(pfx, password);
       calls.sign.push(signerId);
       return { document: Buffer.concat([document, Buffer.from(`\n%GovCA-signed ${info(pfx).commonName}\n`)]), certified: false, padesLevel: 'B-LT', signingTime: new Date().toISOString(), timestampSource: 'TSA' };
@@ -117,13 +118,13 @@ describe('National level (GovCA) stamp', () => {
     return id;
   }
 
-  async function signAll(id: string, govca = false, who: Bearer = sender) {
+  async function signAll(id: string, govca = false, who: Bearer = sender, password = PASSWORD) {
     const s = await http.post(`/api/documents/${id}/sign-session`).set(who).expect(200);
     const sign = { authorization: `Bearer ${s.body.signToken}` };
     const view = await http.get('/api/sign/session').set(sign).expect(200);
     await http.post('/api/sign/session/consent').set(sign).send({ version: view.body.consent.version }).expect(200);
-    const done = await http.post('/api/sign/session/complete').set(sign).send({ values: [{ fieldId: view.body.fields[0].id, image: await png('Sam'), method: 'DRAWN' }], govca });
-    return { ...done.body, status: done.status, govcaAvailable: view.body.govcaAvailable };
+    const done = await http.post('/api/sign/session/complete').set(sign).send({ values: [{ fieldId: view.body.fields[0].id, image: await png('Sam'), method: 'DRAWN' }], govca, ...(govca ? { govcaPassword: password } : {}) });
+    return { ...done.body, status: done.status, govcaAvailable: view.body.govcaAvailable, view: view.body };
   }
 
   it('is off until an organisation certificate is added and it is switched on', async () => {
@@ -256,11 +257,27 @@ describe('National level (GovCA) stamp', () => {
       }
     });
 
-    it('a signer who chooses GovCA adds it once everyone has signed; then the document completes', async () => {
+    it('a signer chooses "My GovCA certificate" at signing: the password is checked then, and the GovCA signature is added at once', async () => {
+      const id = await draft('Signed with my certificate');
+      await http.post(`/api/documents/${id}/send`).set(sender).send({}).expect(200);
+      const wrong = await signAll(id, true, sender, 'wrong');
+      expect(wrong.status).toBe(400);
+      expect(wrong.view).toMatchObject({ govcaOffered: true, govcaCertificate: { holderName: 'Jane Doe' } });
+      const r = await signAll(id, true);
+      expect(r).toMatchObject({ status: 200, documentCompleted: true, govcaSigned: true });
+      const after = (await http.get(`/api/documents/${id}`).set(sender).expect(200)).body;
+      expect(after.status).toBe('COMPLETED');
+      expect(after.recipients[0].govcaSignedAt).toBeTruthy();
+    });
+
+    it('if the GovCA signature cannot be added at once, the signer adds it from the document; then the document completes', async () => {
       const id = await draft('Contract with personal GovCA');
       await http.post(`/api/documents/${id}/send`).set(sender).send({}).expect(200); // platform level
-      const r = await signAll(id, true);
+      const signedBefore = fake.calls.sign.length;
+      fake.state.signFails = true;
+      const r = await signAll(id, true).finally(() => (fake.state.signFails = false));
       expect(r.govcaAvailable).toBe(true);
+      expect(r.govcaSigned).toBe(false);
 
       const waiting = (await http.get(`/api/documents/${id}`).set(sender).expect(200)).body;
       expect(waiting.status).toBe('AWAITING_SIGNATURES');
@@ -270,7 +287,7 @@ describe('National level (GovCA) stamp', () => {
       expect(outbox.some((m) => m.template === 'document-completed' && m.data.link?.endsWith(id))).toBe(false);
 
       await http.post(`/api/govca/documents/${id}/sign`).set(sender).send({ password: 'wrong' }).expect(400);
-      expect(fake.calls.sign).toHaveLength(0);
+      expect(fake.calls.sign).toHaveLength(signedBefore);
       await http.post(`/api/govca/documents/${id}/sign`).set(admin).send({ password: PASSWORD }).expect(400); // admin has no personal certificate
       const signed = (await http.post(`/api/govca/documents/${id}/sign`).set(sender).send({ password: PASSWORD }).expect(200)).body;
       expect(signed).toEqual({ completed: true });
@@ -299,7 +316,8 @@ describe('National level (GovCA) stamp', () => {
     it('the sender can complete the document without a GovCA signature that has not come', async () => {
       const id = await draft('Waiting too long');
       await http.post(`/api/documents/${id}/send`).set(sender).send({}).expect(200);
-      await signAll(id, true);
+      fake.state.signFails = true;
+      await signAll(id, true).finally(() => (fake.state.signFails = false));
       const doc = (await http.get(`/api/documents/${id}`).set(sender).expect(200)).body;
       expect(doc.status).toBe('AWAITING_SIGNATURES');
       const rid = doc.recipients[0].id;

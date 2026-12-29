@@ -251,6 +251,9 @@ export class SigningService {
       savedSignatures: saved,
       // Staff with a registered GovCA certificate may choose to add a personal GovCA signature.
       govcaAvailable: !!r.userId && (await this.govca.hasUsablePersonalCertificate(r.userId)),
+      // Staff signers may choose to sign with their GovCA certificate (when RISA's software runs here).
+      govcaOffered: !!r.userId && r.role === 'SIGNER' && (await this.govca.softwareAvailable()),
+      govcaCertificate: r.userId ? await this.govca.usablePersonalCertificate(r.userId) : null,
       // Staff must sign with their GovCA certificate (switched on by an administrator; not if exempted).
       govcaRequired: !!r.userId && r.role === 'SIGNER' && !r.govcaWaivedAt && (await this.govca.personalRequired()),
     };
@@ -375,15 +378,18 @@ export class SigningService {
     // required of every staff signer when an administrator switched that on (unless the sender or an
     // administrator exempted this person). Then the certificate password is checked now, at signing.
     const govcaRequired = !!r.userId && r.role === 'SIGNER' && !r.govcaWaivedAt && (await this.govca.personalRequired());
-    let govcaChosen = !!input.govca || govcaRequired;
+    // Whether chosen or required, the certificate password is typed now, at signing: it must open the
+    // person's certificate and GovCA must confirm it (RISA's authenticate). The last signer's GovCA
+    // signature is then added at once; earlier signers add theirs when everyone has signed.
+    const govcaChosen = (!!input.govca || govcaRequired) && !!r.userId;
     let govcaCertificate: string | null = null;
-    if (govcaRequired) {
+    if (govcaChosen) {
+      if (!govcaRequired && !(await this.govca.hasUsablePersonalCertificate(r.userId!))) {
+        throw new BadRequestException('Add your GovCA certificate first (Settings, My signature) to sign with it.');
+      }
       if (!input.govcaPassword) throw new BadRequestException({ message: 'Type your GovCA certificate password to sign.', code: 'GOVCA_PASSWORD_REQUIRED' });
       govcaCertificate = await this.govca.confirmPersonalCertificate({ id: r.userId!, email: r.email, name: r.fullName }, input.govcaPassword, r.documentId, meta);
-    } else if (govcaChosen && !(r.userId && (await this.govca.hasUsablePersonalCertificate(r.userId)))) {
-      throw new BadRequestException('Add your GovCA certificate first (Settings, My signature) to sign with it.');
     }
-    govcaChosen = govcaChosen && !!r.userId;
 
     // Store signature images (encrypted) before the transaction; remove them if it fails.
     const stored: { fieldId: string; key: string; wrappedKey: string }[] = [];
@@ -428,7 +434,7 @@ export class SigningService {
               stamps: values.filter((v) => v.stamp).map((v) => v.stamp),
               verifiedVia: c.via,
               govcaSignatureChosen: govcaChosen,
-              ...(govcaCertificate ? { govcaCertificateConfirmed: govcaCertificate, govcaRequired: true } : {}),
+              ...(govcaCertificate ? { govcaCertificateConfirmed: govcaCertificate, govcaRequired } : {}),
               ...(r.govcaWaivedAt && r.userId ? { govcaExempted: true } : {}),
             },
           },
