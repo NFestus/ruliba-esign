@@ -17,7 +17,9 @@ const PASSWORD = 'Organisation-PFX-password';
  * certificate's DER bytes, prefixed with "IND:" for an individual certificate.
  */
 function fakeSdk() {
-  const calls = { certify: [] as { what: string; size: number }[], sign: [] as string[] };
+  const calls = { certify: [] as { what: string; size: number }[], sign: [] as string[], authenticate: 0 };
+  /** Set to make GovCA report every certificate as revoked (as if RISA withdrew it after registration). */
+  const state = { revoked: false };
   const der = (pfx: Buffer) => (['IND:', 'REV:'].includes(pfx.subarray(0, 4).toString()) ? pfx.subarray(4) : pfx);
   const open = (pfx: Buffer, password: string) => {
     if (password !== PASSWORD) throw new GovcaError('WRONG_PASSWORD', 'wrong password');
@@ -54,8 +56,18 @@ function fakeSdk() {
       calls.sign.push(signerId);
       return { document: Buffer.concat([document, Buffer.from(`\n%GovCA-signed ${info(pfx).commonName}\n`)]), certified: false, padesLevel: 'B-LT', signingTime: new Date().toISOString(), timestampSource: 'TSA' };
     },
+    authenticate: async (pfx, password) => {
+      calls.authenticate++;
+      if (password !== PASSWORD) return { status: 'WRONG_PASSWORD', message: 'The password does not open the certificate.', verdict: null };
+      const revoked = state.revoked || pfx.subarray(0, 4).toString() === 'REV:';
+      return revoked ? { status: 'DENIED', message: 'Certificate rejected.', verdict: 'REVOKED' } : { status: 'AUTHENTICATED', message: 'Authentication successful.', verdict: 'VALID' };
+    },
+    verify: async () => ({ allValid: true, documentTrusted: true, containsCertification: true, message: 'The document is signed and all signatures are valid and trusted.', signatures: [] }),
+    timestamp: async () => {
+      throw new GovcaError('TSA_UNAVAILABLE', 'not used here');
+    },
   };
-  return { sdk, calls };
+  return { sdk, calls, state };
 }
 
 async function samplePdf() {
@@ -357,5 +369,45 @@ describe('National level (GovCA) stamp', () => {
         expect(ok.view.govcaRequired).toBe(false);
       });
     });
+  });
+
+  it("authenticates the holder with RISA before stamping: a certificate GovCA no longer accepts stops it", async () => {
+    const before = { certify: fake.calls.certify.length, auth: fake.calls.authenticate };
+    fake.state.revoked = true;
+    try {
+      const res = await http.post('/api/govca/stamp').set(admin).send({ documentIds: ['00000000-0000-4000-8000-000000000001'], password: PASSWORD }).expect(422);
+      expect(res.body.message).toBe('This certificate has been revoked and can no longer be used. Contact RISA (pki@risa.gov.rw).');
+    } finally {
+      fake.state.revoked = false;
+    }
+    expect(fake.calls.authenticate).toBe(before.auth + 1);
+    expect(fake.calls.certify.length).toBe(before.certify); // nothing was stamped
+    const refusals = await http.get('/api/audit/events?type=govca.certificate_refused').set(admin).expect(200);
+    expect(refusals.body.some((e: { details: { certificate: string; reason: string } }) => e.details.certificate === 'organisation' && e.details.reason === 'REVOKED')).toBe(true);
+  });
+
+  it('emails administrators 30, 7 and 1 days before the organisation certificate expires, once each', async () => {
+    const { createDb } = await import('../src/db/db');
+    const { sql } = await import('drizzle-orm');
+    const { JobsService } = await import('../src/documents/jobs.service');
+    const jobs = app.get(JobsService);
+    const { pool, db } = createDb(process.env.DATABASE_URL!, 1);
+    const expireIn = (days: number) => db.execute(sql`update signing_certificates set not_after = now() + make_interval(secs => ${days * 86400 - 60}) where kind = 'ORGANIZATION_SEAL' and level = 'GOVCA' and revoked_at is null`);
+    const notices = () => outbox.filter((m) => m.template === 'certificate-expiring');
+    try {
+      await expireIn(400);
+      expect(await jobs.remindExpiringCertificates()).toBe(0);
+      await expireIn(25);
+      expect(await jobs.remindExpiringCertificates()).toBe(1);
+      expect(notices().at(-1)).toMatchObject({ to: 'admin@ruliba.com', data: expect.objectContaining({ days: '25', holder: 'Ruliba Clays Ltd', organisation: 'yes' }) });
+      expect(await jobs.remindExpiringCertificates()).toBe(0); // the 30-day notice goes once
+      await expireIn(6);
+      expect(await jobs.remindExpiringCertificates()).toBe(1);
+      expect(notices().at(-1)?.subject).toBe('GovCA certificate expires in 6 days: Ruliba Clays Ltd');
+      expect(await jobs.remindExpiringCertificates()).toBe(0);
+    } finally {
+      await expireIn(400);
+      await pool.end();
+    }
   });
 });

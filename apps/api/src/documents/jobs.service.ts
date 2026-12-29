@@ -1,9 +1,9 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
 import { AppConfig, CONFIG } from '../config';
 import { Database, DbService } from '../db/db';
-import { documents, recipients } from '../db/schema';
+import { documents, recipients, settings, signingCertificates, userRoles, users } from '../db/schema';
 import { EmailService, OutgoingMail } from '../email/email.service';
 import { RoutingService } from './routing.service';
 
@@ -11,7 +11,9 @@ import { RoutingService } from './routing.service';
  * Timed work, run by the worker (and callable from tests):
  *  - reminders: anyone invited and not finished gets the link again every N days (per document);
  *  - expiry: documents past their end date stop, and the people involved are told;
- *  - audit anchor: the day's last audit-log fingerprint is emailed to an independent mailbox.
+ *  - audit anchor: the day's last audit-log fingerprint is emailed to an independent mailbox;
+ *  - certificate expiry: GovCA certificates are announced 30, 7 and 1 days before they expire, and when
+ *    they have (RISA's checklist: renew before notAfter).
  */
 @Injectable()
 export class JobsService {
@@ -26,6 +28,62 @@ export class JobsService {
     @Inject(CONFIG) private readonly config: Pick<AppConfig, 'APP_URL' | 'AUDIT_ANCHOR_EMAIL'>,
   ) {
     this.db = dbs.db;
+  }
+
+  /**
+   * Emails about GovCA certificates nearing their end: the organisation certificate to every active
+   * administrator, a personal certificate to its holder. Each notice (30, 7, 1 days, expired) goes once
+   * per certificate; what was sent is kept in settings (key govca-expiry-notices).
+   */
+  async remindExpiringCertificates(now = new Date()): Promise<number> {
+    const DAY = 86_400_000;
+    const certs = await this.db.query.signingCertificates.findMany({
+      where: and(eq(signingCertificates.level, 'GOVCA'), isNull(signingCertificates.revokedAt), lt(signingCertificates.notAfter, new Date(now.getTime() + 30 * DAY + 1))),
+    });
+    if (!certs.length) return 0;
+    const key = 'govca-expiry-notices';
+    const row = await this.db.query.settings.findFirst({ where: eq(settings.key, key) });
+    const sent: Record<string, number> = { ...((row?.value as Record<string, number> | undefined) ?? {}) };
+    const fmt = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Kigali' });
+    let mails = 0;
+    for (const c of certs) {
+      const days = Math.max(0, Math.ceil((c.notAfter.getTime() - now.getTime()) / DAY));
+      if (days === 0 && now.getTime() - c.notAfter.getTime() > 7 * DAY) continue; // long expired: said already, or added that way
+      const notice = [0, 1, 7, 30].find((t) => days <= t)!;
+      if (sent[c.fingerprintSha256] !== undefined && sent[c.fingerprintSha256] <= notice) continue;
+      const organisation = c.kind === 'ORGANIZATION_SEAL';
+      const people = organisation
+        ? await this.db
+            .select({ id: users.id, email: users.email, name: users.fullName })
+            .from(users)
+            .innerJoin(userRoles, eq(userRoles.userId, users.id))
+            .where(and(eq(userRoles.role, 'ADMIN'), eq(users.status, 'ACTIVE')))
+        : c.userId
+          ? await this.db.select({ id: users.id, email: users.email, name: users.fullName }).from(users).where(and(eq(users.id, c.userId), eq(users.status, 'ACTIVE')))
+          : [];
+      for (const u of people) {
+        await this.email.enqueue({
+          to: u.email,
+          userId: u.id,
+          template: 'certificate-expiring',
+          subject: days === 0 ? `GovCA certificate expired: ${c.holderName}` : `GovCA certificate expires in ${days} ${days === 1 ? 'day' : 'days'}: ${c.holderName}`,
+          data: {
+            name: u.name,
+            holder: c.holderName,
+            what: organisation ? "Ruliba's organisation certificate (the national GovCA stamp)" : 'Your personal GovCA certificate',
+            organisation: organisation ? 'yes' : '',
+            expires: fmt.format(c.notAfter),
+            days: String(days),
+            link: `${this.config.APP_URL}/settings/${organisation ? 'signing' : 'signature'}`,
+          },
+        });
+        mails++;
+      }
+      sent[c.fingerprintSha256] = notice;
+      await this.audit.record({ type: 'govca.certificate_expiry_notice', details: { certificate: c.fingerprintSha256, holder: c.holderName, kind: c.kind, daysLeft: days, notified: people.length } });
+    }
+    await this.db.insert(settings).values({ key, value: sent }).onConflictDoUpdate({ target: settings.key, set: { value: sent } });
+    return mails;
   }
 
   async sendReminders(now = new Date()): Promise<number> {

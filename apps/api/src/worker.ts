@@ -26,7 +26,8 @@ import { ReferenceService } from './reference/reference.service';
  *  - sends queued emails (attachments are decrypted here, at send time) and text messages (sign-in codes);
  *  - every 5 minutes: finishes documents whose signers are all done but have no signed copy yet;
  *  - every hour: reminders and expiry;
- *  - nightly: re-checks the whole audit chain and emails its fingerprint to an independent mailbox.
+ *  - nightly: re-checks the whole audit chain and emails its fingerprint to an independent mailbox;
+ *  - each morning: GovCA certificates expiring within 30 days are announced (admins / the holder).
  */
 const MAINTENANCE_QUEUE = 'maintenance';
 
@@ -83,6 +84,7 @@ async function main() {
   await maintenance.upsertJobScheduler('finish-documents', { every: 5 * 60_000 }, { name: 'finish-documents' });
   await maintenance.upsertJobScheduler('reminders', { pattern: '0 * * * *', tz: 'Africa/Kigali' }, { name: 'reminders' });
   await maintenance.upsertJobScheduler('expiry', { pattern: '5 * * * *', tz: 'Africa/Kigali' }, { name: 'expiry' });
+  await maintenance.upsertJobScheduler('certificate-expiry', { pattern: '0 8 * * *', tz: 'Africa/Kigali' }, { name: 'certificate-expiry' });
   const maintenanceWorker = new Worker(
     MAINTENANCE_QUEUE,
     async (job) => {
@@ -101,6 +103,11 @@ async function main() {
         case 'expiry':
           await jobs.expireDocuments();
           break;
+        case 'certificate-expiry': {
+          const n = await jobs.remindExpiringCertificates();
+          if (n) log.log(`Sent ${n} GovCA certificate expiry notice(s)`);
+          break;
+        }
       }
     },
     { connection },

@@ -81,7 +81,30 @@ export function readToken(tokenDer: Buffer) {
  * Adds a signature timestamp to a CMS SignedData (as produced for the PDF seal): timestamps the
  * signer's signature value and stores the token as the signatureTimeStampToken unsigned attribute.
  */
-export async function addSignatureTimestamp(cms: Buffer, url: string): Promise<{ cms: Buffer; token: TimestampToken }> {
+/** Something that timestamps data: a timestamp authority's URL, or RISA's SDK (its bundled central TSA). */
+export type Timestamper = (data: Buffer) => Promise<TimestampToken>;
+
+/** A timestamp authority reached over HTTP (RFC 3161). */
+export const urlTimestamper =
+  (url: string): Timestamper =>
+  (data) =>
+    requestTimestamp(url, data);
+
+/**
+ * A source that returns a ready token (RISA's SDK, `timestamp()`): the token is read and its imprint
+ * checked against the data, so a token for anything else is refused.
+ */
+export const tokenTimestamper =
+  (get: (data: Buffer) => Promise<Buffer>): Timestamper =>
+  async (data) => {
+    const der = await get(data);
+    const parsed = readToken(der);
+    const matches = ['sha256', 'sha384', 'sha512'].some((alg) => createHash(alg).update(data).digest().equals(parsed.imprint));
+    if (!matches) throw new Error('Timestamp token is for different data');
+    return { der, time: parsed.time, certificates: parsed.certificates };
+  };
+
+export async function addSignatureTimestamp(cms: Buffer, stamp: Timestamper): Promise<{ cms: Buffer; token: TimestampToken }> {
   const root = readTlv(cms);
   // ContentInfo -> [0] -> SignedData -> signerInfos (last) -> first SignerInfo
   const path = [1, 0, -1, 0];
@@ -93,7 +116,7 @@ export async function addSignatureTimestamp(cms: Buffer, url: string): Promise<{
   const parts = children(cms, signerInfo);
   if (parts.some((p) => p.tag === 0xa1)) throw new Error('The signature already has unsigned attributes');
   const signatureValue = body(cms, [...parts].reverse().find((p) => p.tag === 0x04)!);
-  const token = await requestTimestamp(url, Buffer.from(signatureValue));
+  const token = await stamp(Buffer.from(signatureValue));
   const attribute = seq(oid(OID.signatureTimeStampToken), set(token.der));
   const out = replaceAt(cms, root, path, (old) => {
     const t = readTlv(old);

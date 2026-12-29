@@ -3,6 +3,8 @@ import { findByteRange, Signer } from '@signpdf/utils';
 import { and, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import forge from 'node-forge';
 import { constants, createPrivateKey, generateKeyPairSync, privateEncrypt, randomBytes } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { AuditService } from '../audit/audit.service';
 import { CryptoService, sha256Hex } from '../common/crypto.service';
@@ -12,7 +14,8 @@ import { signingCertificates } from '../db/schema';
 import { nul, octets, oid, OID, parseCert, seq } from './der';
 import { appendDss, certDer, makeCrl, revocationData } from './ltv';
 import { addSealPlaceholder, AllowedChanges } from './placeholder';
-import { addSignatureTimestamp, TimestampToken } from './timestamp';
+import { govcaChainSources, sharedGovcaSdk } from '../govca/govca-sdk';
+import { addSignatureTimestamp, Timestamper, TimestampToken, tokenTimestamper, urlTimestamper } from './timestamp';
 
 const LOCK = 7_204_212;
 /** RISA: a signature or certification normally takes 0.3 to 1.5 seconds; longer points to a problem. */
@@ -45,9 +48,23 @@ export class SealService {
     @Inject(DbService) dbs: { db: Database },
     private readonly crypto: CryptoService,
     private readonly audit: AuditService,
-    @Inject(CONFIG) private readonly config: Pick<AppConfig, 'APP_URL' | 'TSA_URL'>,
+    @Inject(CONFIG) private readonly config: Pick<AppConfig, 'APP_URL' | 'TSA_URL'> & Partial<Pick<AppConfig, 'GOVCA_WORK_DIR'>>,
   ) {
     this.db = dbs.db;
+  }
+
+  /**
+   * Where the seal's trusted timestamp comes from. "govca" = RISA's central timestamp authority, through
+   * RISA's SDK (bundled; RISA's PKI guidelines make the central TSA mandatory). A URL = that authority.
+   */
+  private timestamper(): Timestamper | null {
+    const t = this.config.TSA_URL;
+    if (t === 'off') return null;
+    if (t === 'govca') {
+      const dir = this.config.GOVCA_WORK_DIR ?? join(tmpdir(), 'risa-pki');
+      return tokenTimestamper(async (data) => (await sharedGovcaSdk(dir)).timestamp(data));
+    }
+    return urlTimestamper(t);
   }
 
   /** Where Ruliba's revocation list is published; written into every new seal certificate. */
@@ -148,7 +165,7 @@ export class SealService {
     const seal = await this.currentSeal();
     const ca = await this.authority();
     const key = this.crypto.decryptSecret(seal.privateKeyEnc!, `cert:${seal.serialNumber}`);
-    const tsa = this.config.TSA_URL === 'off' ? null : this.config.TSA_URL;
+    const tsa = this.timestamper();
 
     const doc = await PDFDocument.load(pdf, { updateMetadata: false });
     const { certified } = addSealPlaceholder(doc, {
@@ -166,7 +183,11 @@ export class SealService {
 
     // Long-term validation: both chains and their revocation lists, stored in the file.
     const caDer = certDer(ca.certPem);
-    const ltv = await revocationData([certDer(seal.certPem), caDer, ...(signer.token?.certificates ?? [])], [{ issuer: parseCert(caDer).subject, crl: await this.crl() }]);
+    const ltv = await revocationData(
+      [certDer(seal.certPem), caDer, ...(signer.token?.certificates ?? [])],
+      [{ issuer: parseCert(caDer).subject, crl: await this.crl() }],
+      this.config.TSA_URL === 'govca' ? govcaChainSources() : {},
+    );
     const sealed = await appendDss(signed, ltv);
     const durationMs = Date.now() - started;
     if (durationMs > SLOW_SIGNING_MS) this.log.warn(`Sealing took ${durationMs} ms (RISA expects 300-1500 ms); check the timestamp service and the server load`);
@@ -212,7 +233,7 @@ class SealSigner extends Signer {
   constructor(
     private readonly keyPem: string,
     private readonly chainPem: string[],
-    private readonly tsaUrl: string | null,
+    private readonly tsa: Timestamper | null,
   ) {
     super();
   }
@@ -235,8 +256,8 @@ class SealSigner extends Signer {
     });
     p7.sign({ detached: true });
     const cms = Buffer.from(forge.asn1.toDer(p7.toAsn1()).getBytes(), 'binary');
-    if (!this.tsaUrl) return cms;
-    const out = await addSignatureTimestamp(cms, this.tsaUrl);
+    if (!this.tsa) return cms;
+    const out = await addSignatureTimestamp(cms, this.tsa);
     this.token = out.token;
     return out.cms;
   }

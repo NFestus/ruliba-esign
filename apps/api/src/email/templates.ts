@@ -10,6 +10,7 @@ export type TemplateName =
   | 'document-completed'
   | 'stamp-waiting'
   | 'govca-sign-request'
+  | 'certificate-expiring'
   | 'document-declined'
   | 'document-voided'
   | 'document-expired'
@@ -174,6 +175,26 @@ Everyone has signed "${d.title}"${d.reference ? ` (${d.reference})` : ''}. It ne
 
 Stamp it here: ${d.link}`,
       };
+
+    case 'certificate-expiring': {
+      const when = d.days === '0' ? 'has expired' : `expires on ${d.expires} (in ${d.days} ${d.days === '1' ? 'day' : 'days'})`;
+      const whenHtml = d.days === '0' ? 'has expired' : `expires on <b>${e('expires')}</b> (in ${e('days')} ${d.days === '1' ? 'day' : 'days'})`;
+      return {
+        html: layout(
+          d.days === '0' ? `GovCA certificate expired: ${d.holder}` : `GovCA certificate expiring: ${d.holder}`,
+          p(`Hello ${e('name')},`) +
+            p(`${e('what')} (<b>${e('holder')}</b>) ${whenHtml}. After that it can no longer be used to sign${d.organisation ? ' or stamp' : ''} in eSign.`) +
+            p(`Ask RISA for the renewed certificate (pki@risa.gov.rw), then add it in eSign${d.organisation ? ' with <b>Replace the certificate</b>' : ' under Settings, My signature'}.`) +
+            button(d.link, 'Open the settings'),
+          appUrl,
+        ),
+        text: `Hello ${d.name},
+
+${d.what} (${d.holder}) ${when}. After that it can no longer be used to sign${d.organisation ? ' or stamp' : ''} in eSign.
+
+Ask RISA for the renewed certificate (pki@risa.gov.rw), then add it in eSign${d.organisation ? ' with "Replace the certificate"' : ' under Settings, My signature'}: ${d.link}`,
+      };
+    }
 
     case 'govca-sign-request':
       return {

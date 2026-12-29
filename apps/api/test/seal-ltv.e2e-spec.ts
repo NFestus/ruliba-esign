@@ -16,7 +16,9 @@ import { body, children, der, nul, oid, OID, octets, parseCert, readTlv, seq, ui
 import { certDer, makeCrl } from '../src/pdf/ltv';
 import { makeCertificate, nativeRsaKey, SealService } from '../src/pdf/seal.service';
 import { checkPdfSignatures } from '../src/pdf/signatures';
-import { readToken } from '../src/pdf/timestamp';
+import { readToken, requestTimestamp } from '../src/pdf/timestamp';
+import { GovcaSdk, GovcaVerifyReport, useSharedGovcaSdk } from '../src/govca/govca-sdk';
+import { sql } from 'drizzle-orm';
 import { createApp, resetDatabase } from './helpers';
 
 const hasOpenssl = (() => {
@@ -175,7 +177,7 @@ describe('Seal with trusted timestamp and long-term validation data', () => {
 
     const report = await checkPdfSignatures(sealed);
     expect(report.signatures).toHaveLength(1);
-    expect(report.signatures[0]).toMatchObject({ kind: 'signature', intact: true, problem: null, timeSource: 'trusted timestamp', timestampAuthority: 'Test TSA', certificateValidAtSigning: true, certification: 1 });
+    expect(report.signatures[0]).toMatchObject({ kind: 'signature', intact: true, problem: null, timeSource: 'trusted timestamp', timestampAuthority: 'Test TSA (Ruliba Clays Ltd)', certificateValidAtSigning: true, certification: 1 });
     expect(report.signatures[0].signerCertificate?.subject).toContain('Ruliba Clays Ltd - Document Seal');
     expect(report.afterLastSignature).toBe('validation data'); // the DSS, nothing else
 
@@ -246,5 +248,55 @@ describe('Seal with trusted timestamp and long-term validation data', () => {
     expect(parseCert(certDer(row.certPem)).extensions.has(OID.crlDistributionPoints)).toBe(true);
     // ...and it is kept from then on
     expect((await sealer.seal(await samplePdf(), 'x')).certificateFingerprint).toBe(replaced);
+  });
+
+  it("can take the seal's timestamp from RISA's central TSA through its SDK (TSA_URL=govca)", async () => {
+    // Stand-in SDK whose timestamp() asks the test TSA, as RISA's SDK asks RISA's.
+    useSharedGovcaSdk({ timestamp: async (data: Buffer) => (await requestTimestamp(tsa.url, data)).der } as unknown as GovcaSdk);
+    const risa = new SealService(app.get(DbService), app.get(CryptoService), app.get(AuditService), { APP_URL: 'https://esign.example.rw', TSA_URL: 'govca' });
+    const before = tsa.state.requests;
+    const { sealed, timestampedAt } = await risa.seal(await samplePdf(), 'Signed by all parties with Ruliba Clays eSign');
+    expect(timestampedAt).toBeInstanceOf(Date);
+    expect(tsa.state.requests).toBe(before + 1);
+    expect((await checkPdfSignatures(sealed)).signatures[0]).toMatchObject({ intact: true, timeSource: 'trusted timestamp', timestampAuthority: 'Test TSA (Ruliba Clays Ltd)' });
+    // A token for anything other than this signature is refused
+    useSharedGovcaSdk({ timestamp: async () => (await requestTimestamp(tsa.url, Buffer.from('something else'))).der } as unknown as GovcaSdk);
+    await expect(risa.seal(await samplePdf(), 'x')).rejects.toThrow(/different data/);
+  });
+
+  it("the public check asks RISA about a signature our records do not know, and shows RISA's verdict", async () => {
+    const { sealed } = await sealer.seal(await samplePdf(), 'x');
+    const fp = (await checkPdfSignatures(sealed)).signatures[0].signerCertificate!.fingerprint256.replace(/:/g, '').toLowerCase();
+    const db = app.get(DbService).db;
+    const report = (trusted: boolean): GovcaVerifyReport => ({
+      allValid: trusted,
+      documentTrusted: trusted,
+      containsCertification: true,
+      message: trusted ? 'The document is signed and all signatures are valid and trusted.' : 'A signature is not trusted.',
+      signatures: [{ type: 'Certification Signature', status: 'VALID', signatureValid: true, certificateTrusted: trusted, trustReason: trusted ? 'Certificate chain is trusted by the GovCA root.' : 'Not issued under GovCA.', signerName: 'Ruliba Clays Ltd - Document Seal', signingTime: null, signingTimeSource: 'TRUSTED_TIMESTAMP' }],
+    });
+    let calls = 0;
+    let trusted = true;
+    useSharedGovcaSdk({ verify: async () => (calls++, report(trusted)) } as unknown as GovcaSdk);
+    const check = () => request(app.getHttpServer()).post('/api/verify').attach('file', sealed, 'x.pdf').expect(200);
+
+    // Known seal: no need to ask RISA
+    expect((await check()).body.govca).toBeNull();
+    expect(calls).toBe(0);
+
+    // The same signature from a certificate eSign does not know: RISA decides
+    await db.execute(sql`update signing_certificates set fingerprint_sha256 = ${'f'.repeat(64)} where fingerprint_sha256 = ${fp}`);
+    try {
+      const ok = (await check()).body;
+      expect(calls).toBe(1);
+      expect(ok.govca).toMatchObject({ message: 'The document is signed and all signatures are valid and trusted.', documentTrusted: true });
+      expect(ok.signatures[0]).toMatchObject({ trusted: true, trustedAs: 'GovCA certificate (checked with RISA)' });
+      trusted = false;
+      const no = (await check()).body;
+      expect(no.signatures[0]).toMatchObject({ trusted: false, trustedAs: null });
+      expect(no.allGood).toBe(false);
+    } finally {
+      await db.execute(sql`update signing_certificates set fingerprint_sha256 = ${fp} where fingerprint_sha256 = ${'f'.repeat(64)}`);
+    }
   });
 });

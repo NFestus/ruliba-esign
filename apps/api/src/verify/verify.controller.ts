@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Get, HttpCode, Post, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Controller, Get, HttpCode, Inject, Logger, Post, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { and, asc, eq, inArray } from 'drizzle-orm';
@@ -8,9 +8,13 @@ import { sha256Hex } from '../common/crypto.service';
 import { Meta, RequestMeta } from '../common/request-meta';
 import { Database, DbService } from '../db/db';
 import { documentFiles, documents, recipients, signingCertificates } from '../db/schema';
+import { AppConfig, CONFIG } from '../config';
+import { GovcaVerifyReport, sharedGovcaSdk } from '../govca/govca-sdk';
 import { SealService } from '../pdf/seal.service';
 import { checkPdfSignatures, SignatureCheck } from '../pdf/signatures';
 
+/** RISA's check calls GovCA's revocation services; the page does not wait longer than this for it. */
+const RISA_VERIFY_TIMEOUT_MS = 20_000;
 const VERIFY_LIMIT = { default: { limit: Number(process.env.AUTH_RATE_LIMIT ?? 10), ttl: 60_000 } };
 
 /**
@@ -22,16 +26,39 @@ const VERIFY_LIMIT = { default: { limit: Number(process.env.AUTH_RATE_LIMIT ?? 1
  * after signing"): cryptographically intact, nothing but validation data added after the last one,
  * the certificate trusted (Ruliba's seal, or a GovCA certificate GovCA checked when it was registered
  * here) and valid at the signing time. See pdf/signatures.ts.
+ *
+ * When the file carries a GovCA signature, or one our records do not know, RISA's own check
+ * (sdk.verify: GovCA chain, revocation now, timestamps) is added: its plain-English verdict is shown,
+ * a GovCA signature from anyone (a supplier, a ministry) counts as trusted when RISA says so, and a
+ * registered certificate RISA no longer trusts (revoked) no longer counts as trusted.
  */
 @Controller()
 export class VerifyController {
+  private readonly log = new Logger('Verify');
   private readonly db: Database;
   constructor(
     dbs: DbService,
     private readonly audit: AuditService,
     private readonly sealer: SealService,
+    @Inject(CONFIG) private readonly config: Pick<AppConfig, 'GOVCA_WORK_DIR'>,
   ) {
     this.db = dbs.db;
+  }
+
+  /** RISA's verify(), or null when the SDK is not available or does not answer in time. */
+  private async risaVerify(pdf: Buffer): Promise<GovcaVerifyReport | null> {
+    try {
+      const sdk = await sharedGovcaSdk(this.config.GOVCA_WORK_DIR);
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), RISA_VERIFY_TIMEOUT_MS)));
+      const r = await Promise.race([sdk.verify(pdf), late]);
+      clearTimeout(timer);
+      if (!r) this.log.warn('RISA verify did not answer in time');
+      return r;
+    } catch (e) {
+      this.log.warn(`RISA verify not available: ${(e as Error).message}`);
+      return null;
+    }
   }
 
   @Public()
@@ -74,10 +101,27 @@ export class VerifyController {
     const report = await checkPdfSignatures(pdf);
     const fingerprints = [...new Set(report.signatures.map((s) => s.signerCertificate?.fingerprint256.replace(/:/g, '').toLowerCase()).filter((f): f is string => !!f))];
     const known = fingerprints.length ? await this.db.select().from(signingCertificates).where(inArray(signingCertificates.fingerprintSha256, fingerprints)) : [];
-    const signatures = report.signatures.map((s) => describe(s, known));
+    const described = report.signatures.map((s) => describe(s, known));
+    // RISA's own check, for GovCA signatures and signatures our records do not know (a plain Ruliba seal needs none).
+    const govca = described.some((d) => d.kind === 'signature' && (!d.trusted || d.level === 'GOVCA')) ? await this.risaVerify(pdf) : null;
+    if (govca) {
+      for (const d of described) {
+        if (d.kind !== 'signature' || !d.signer) continue;
+        const risa = govca.signatures.find((g) => g.signerName === d.signer && g.signatureValid);
+        if (!risa) continue;
+        if (!d.trusted && risa.certificateTrusted) Object.assign(d, { trusted: true, trustedAs: 'GovCA certificate (checked with RISA)' });
+        else if (d.trusted && d.level === 'GOVCA' && !risa.certificateTrusted) Object.assign(d, { trusted: false, trustedAs: null, problem: d.problem ?? `RISA: ${risa.trustReason ?? 'the certificate is no longer trusted (revoked?)'}` });
+      }
+    }
+    const signatures = described.map(({ level: _l, ...d }) => d);
     const allGood =
       signatures.length > 0 && signatures.every((s) => s.intact && s.trusted && s.certificateValidAtSigning !== false) && report.afterLastSignature !== 'other';
-    return { signatures, changedAfterLastSignature: report.afterLastSignature === 'other', allGood };
+    return {
+      signatures,
+      changedAfterLastSignature: report.afterLastSignature === 'other',
+      allGood,
+      govca: govca ? { message: govca.message, documentTrusted: govca.documentTrusted, allValid: govca.allValid, certified: govca.containsCertification } : null,
+    };
   }
 
   /** The authority certificate, so anyone can add it to Adobe Reader's trusted list. */
@@ -121,6 +165,7 @@ function describe(s: SignatureCheck, known: KnownCertificate[]) {
   // Replacing a certificate is not a revocation; a real revocation before the signing time is.
   const revokedBefore = !!row?.revokedAt && !/^Replaced/.test(row.revokeReason ?? '') && (!s.signedAt || row.revokedAt <= s.signedAt);
   return {
+    level: row?.level ?? null,
     kind: s.kind,
     signer: c ? cn(c.subject) : (s.timestampAuthority ?? null),
     issuer: c ? cn(c.issuer) : null,

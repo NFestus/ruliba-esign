@@ -10,7 +10,7 @@ import { Database, DbService } from '../db/db';
 import { documents, recipients, settings, signingCertificates } from '../db/schema';
 import { FinalizerService, StampConflict, WaiveForbidden } from '../documents/finalizer.service';
 import { SLOW_SIGNING_MS } from '../pdf/seal.service';
-import { GovcaError, GovcaSdk, GovcaStampResult, loadGovcaSdk } from './govca-sdk';
+import { GovcaError, GovcaSdk, GovcaStampResult, sharedGovcaSdk, useSharedGovcaSdk } from './govca-sdk';
 
 const SETTINGS_KEY = 'govca';
 interface GovcaSettings {
@@ -23,6 +23,14 @@ interface GovcaSettings {
 
 /** SDK codes that mean the certificate itself was refused (RISA: reject it and log the event). */
 const CERTIFICATE_PROBLEMS = ['CERTIFICATE_REVOKED', 'CERTIFICATE_UNTRUSTED', 'INVALID_CERTIFICATE'];
+
+/** Certificate verdicts when signing or stamping, in RISA's words where it gives them. */
+const AT_SIGNING: Record<string, string> = {
+  EXPIRED: 'This certificate has expired. Please renew it before signing.',
+  REVOKED: 'This certificate has been revoked and can no longer be used. Contact RISA (pki@risa.gov.rw).',
+  UNTRUSTED: 'This certificate was not issued by GovCA (Rwanda national PKI).',
+  STATUS_UNKNOWN: "GovCA could not confirm the certificate's status (its revocation check did not answer). Try again in a few minutes.",
+};
 
 /** RISA's error codes in plain words for staff. */
 function explain(e: unknown): Error {
@@ -51,7 +59,6 @@ function explain(e: unknown): Error {
 export class GovcaService {
   private readonly log = new Logger('GovCA');
   private readonly db: Database;
-  private sdkLoad: Promise<GovcaSdk> | null = null;
 
   constructor(
     @Inject(DbService) dbs: { db: Database },
@@ -63,21 +70,17 @@ export class GovcaService {
     this.db = dbs.db;
   }
 
-  /** RISA's SDK, loaded once. A failure is remembered for a minute, then tried again. */
+  /** RISA's SDK, shared by the whole process (see sharedGovcaSdk). */
   private sdk(): Promise<GovcaSdk> {
-    if (!this.sdkLoad) {
-      this.sdkLoad = loadGovcaSdk(this.config.GOVCA_WORK_DIR).catch((e) => {
-        this.log.error(`RISA GovCA SDK could not be loaded: ${(e as Error).message}`);
-        setTimeout(() => (this.sdkLoad = null), 60_000).unref();
-        throw e;
-      });
-    }
-    return this.sdkLoad;
+    return sharedGovcaSdk(this.config.GOVCA_WORK_DIR).catch((e) => {
+      this.log.error(`RISA GovCA SDK could not be loaded: ${(e as Error).message}`);
+      throw e;
+    });
   }
 
   /** Tests: the SDK accepts only real GovCA certificates, so they use a stand-in. */
   useSdk(sdk: GovcaSdk) {
-    this.sdkLoad = Promise.resolve(sdk);
+    useSharedGovcaSdk(sdk);
   }
 
   private async settings(): Promise<GovcaSettings> {
@@ -261,25 +264,39 @@ export class GovcaService {
     const sdk = await this.availableSdk();
     const pfx = Buffer.from(this.crypto.decryptSecret(cert.privateKeyEnc, `govca:${cert.fingerprintSha256}`), 'base64');
     const actor = person as AuthUser;
-    let status;
+    await this.authenticateHolder(sdk, pfx, password, { actor, meta, kind: 'personal' }, cert.holderName, documentId, () => this.audit.record({ type: 'govca.personal_password_wrong', meta, actor, documentId }));
+    return cert.fingerprintSha256;
+  }
+
+  /**
+   * RISA's holder authentication (sdk.authenticate), required before signing on someone's behalf: the
+   * password must open the certificate and GovCA must confirm it (chain, validity, revocation). A wrong
+   * password or a refused certificate is recorded and refused. "Revocation status not confirmed"
+   * (AUTHENTICATED_WITH_WARNING) is refused too: eSign does not sign on an unconfirmed certificate.
+   */
+  private async authenticateHolder(
+    sdk: GovcaSdk,
+    pfx: Buffer,
+    password: string,
+    who: { actor: AuthUser; meta: RequestMeta; kind: 'organisation' | 'personal' },
+    holder: string,
+    documentId: string | undefined,
+    onWrongPassword: () => Promise<unknown>,
+  ) {
+    let r;
     try {
-      sdk.certificateDer(pfx, password);
-      status = await sdk.check(pfx, password);
+      r = await sdk.authenticate(pfx, password);
     } catch (e) {
-      if (e instanceof GovcaError && e.code === 'WRONG_PASSWORD') await this.audit.record({ type: 'govca.personal_password_wrong', meta, actor, documentId });
-      if (e instanceof GovcaError && CERTIFICATE_PROBLEMS.includes(e.code)) await this.recordRefusal({ actor, meta, kind: 'personal' }, e.code, cert.holderName, documentId);
       throw explain(e);
     }
-    if (!status.valid) {
-      await this.recordRefusal({ actor, meta, kind: 'personal' }, status.verdict, cert.holderName, documentId);
-      const why: Record<string, string> = {
-        EXPIRED: 'This certificate has expired. Please renew it with GovCA before signing.',
-        REVOKED: 'This certificate has been revoked and can no longer be used. Contact RISA (pki@risa.gov.rw).',
-        STATUS_UNKNOWN: "GovCA could not confirm your certificate's status. Try again in a few minutes.",
-      };
-      throw new UnprocessableEntityException({ message: why[status.verdict] ?? `GovCA did not accept your certificate (${status.verdict}).`, code: status.verdict });
+    if (r.status === 'AUTHENTICATED') return;
+    if (r.status === 'WRONG_PASSWORD') {
+      await onWrongPassword();
+      throw explain(new GovcaError('WRONG_PASSWORD', r.message));
     }
-    return cert.fingerprintSha256;
+    const verdict = r.status === 'AUTHENTICATED_WITH_WARNING' ? 'STATUS_UNKNOWN' : (r.verdict ?? r.status);
+    await this.recordRefusal(who, verdict, holder, documentId);
+    throw new UnprocessableEntityException({ message: AT_SIGNING[verdict] ?? `GovCA did not accept this certificate (${verdict}).`, code: verdict });
   }
 
   /**
@@ -335,14 +352,10 @@ export class GovcaService {
     if (cert.notAfter <= new Date()) throw new UnprocessableEntityException('The organisation certificate has expired. Add the renewed one first.');
     const sdk = await this.availableSdk();
     const pfx = Buffer.from(this.crypto.decryptSecret(cert.privateKeyEnc, `govca:${cert.fingerprintSha256}`), 'base64');
-    try {
-      sdk.certificateDer(pfx, password); // a wrong password stops here, before any document is touched
-    } catch (e) {
-      if (e instanceof GovcaError && e.code === 'WRONG_PASSWORD') {
-        await this.audit.record({ type: 'govca.stamp_password_wrong', meta, actor: by, details: { documents: ids.length } });
-      }
-      throw explain(e);
-    }
+    // RISA: authenticate the holder first; a wrong password or a refused certificate stops here, before any document is touched.
+    await this.authenticateHolder(sdk, pfx, password, { actor: by, meta, kind: 'organisation' }, cert.holderName, undefined, () =>
+      this.audit.record({ type: 'govca.stamp_password_wrong', meta, actor: by, details: { documents: ids.length } }),
+    );
 
     const results: { id: string; stamped: boolean; message?: string }[] = [];
     for (const id of ids) {
@@ -433,17 +446,17 @@ export class GovcaService {
   }
 
   /** Adds the signed-in person's GovCA signature to a finished document waiting for it. */
-  async signAsMe(documentId: string, password: string, user: Pick<AuthUser, 'id' | 'email' | 'name'>, meta: RequestMeta) {
+  async signAsMe(documentId: string, password: string, user: Pick<AuthUser, 'id' | 'email' | 'name'>, meta: RequestMeta, opts: { authenticated?: boolean } = {}) {
     const cert = await this.personalCertificate(user.id);
     if (!cert?.privateKeyEnc) throw new BadRequestException('Add your GovCA certificate first (Settings, My signature).');
     if (cert.notAfter <= new Date()) throw new UnprocessableEntityException('Your GovCA certificate has expired. Add the renewed one under Settings, My signature.');
     const sdk = await this.availableSdk();
     const pfx = Buffer.from(this.crypto.decryptSecret(cert.privateKeyEnc, `govca:${cert.fingerprintSha256}`), 'base64');
-    try {
-      sdk.certificateDer(pfx, password);
-    } catch (e) {
-      if (e instanceof GovcaError && e.code === 'WRONG_PASSWORD') await this.audit.record({ type: 'govca.personal_password_wrong', meta, actor: user, documentId });
-      throw explain(e);
+    // RISA: authenticate the holder before signing for them (skipped when it was done moments ago, at signing).
+    if (!opts.authenticated) {
+      await this.authenticateHolder(sdk, pfx, password, { actor: user as AuthUser, meta, kind: 'personal' }, cert.holderName, documentId, () =>
+        this.audit.record({ type: 'govca.personal_password_wrong', meta, actor: user as AuthUser, documentId }),
+      );
     }
     try {
       return await this.finalizer.applyPersonalSignature(

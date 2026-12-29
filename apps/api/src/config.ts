@@ -85,7 +85,8 @@ const schema = z.object({
    * signing time does not rest on this server's clock. Must be reachable from the API and worker.
    * DigiCert's is free and trusted by Adobe Reader. "off" = no timestamp (tests, offline development).
    */
-  TSA_URL: z.union([z.literal('off'), z.string().url()]).default('http://timestamp.digicert.com'),
+  /** Timestamp authority for the Ruliba seal: a URL, "govca" (RISA's central TSA through its SDK, as RISA requires) or "off". */
+  TSA_URL: z.union([z.literal('off'), z.literal('govca'), z.string().url()]).default('http://timestamp.digicert.com'),
 
   /**
    * National level (RISA GovCA SDK): where the SDK keeps its revocation-list cache and temporary files.

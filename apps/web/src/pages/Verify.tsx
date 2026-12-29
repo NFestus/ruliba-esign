@@ -14,6 +14,8 @@ interface Result {
   signatures?: Signature[];
   changedAfterLastSignature?: boolean;
   allGood?: boolean;
+  /** RISA's own check (GovCA signatures, or signatures our records do not know). */
+  govca?: { message: string | null; documentTrusted: boolean; allValid: boolean; certified: boolean } | null;
 }
 
 interface Signature {
@@ -80,6 +82,11 @@ function SignatureList({ result }: { result: Result }) {
             </li>
           ))}
         </ol>
+      )}
+      {result.govca && (
+        <p className={`small govca-verdict ${result.govca.allValid && result.govca.documentTrusted ? 'ok' : 'danger'}`}>
+          <b>RISA GovCA check:</b> {result.govca.message ?? (result.govca.allValid && result.govca.documentTrusted ? 'All signatures are valid and trusted.' : 'Not all signatures are valid and trusted.')}
+        </p>
       )}
       {result.changedAfterLastSignature && (
         <div className="alert alert-error" role="alert">

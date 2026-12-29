@@ -457,7 +457,7 @@ export class SigningService {
       const doc = await this.db.query.documents.findFirst({ where: eq(documents.id, r.documentId), columns: { status: true } });
       if (doc?.status === 'AWAITING_SIGNATURES') {
         try {
-          await this.govca.signAsMe(r.documentId, input.govcaPassword, { id: r.userId!, email: r.email, name: r.fullName }, meta);
+          await this.govca.signAsMe(r.documentId, input.govcaPassword, { id: r.userId!, email: r.email, name: r.fullName }, meta, { authenticated: true });
           govcaSigned = true;
         } catch (e) {
           this.log.warn(`GovCA signature of ${r.documentId} not added at signing: ${(e as Error).message}`);

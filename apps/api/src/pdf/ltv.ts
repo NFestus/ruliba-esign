@@ -1,6 +1,6 @@
 import { sign } from 'node:crypto';
 import { PDFDocument, PDFName, PDFRef } from 'pdf-lib';
-import { body, caIssuerUrls, CertInfo, children, crlUrls, der, nul, oid, OID, octets, parseCert, readTlv, seq, time, uintOf } from './der';
+import { allCrlUris, body, caIssuerUrls, CertInfo, children, der, nul, oid, OID, octets, parseCert, readTlv, seq, time, uintOf } from './der';
 
 /**
  * Long-term validation (PAdES "B-LT"). Certificates expire and revocation services go away, so
@@ -34,11 +34,22 @@ export function certDer(certOrPem: Buffer | string): Buffer {
 const isSelfIssued = (c: CertInfo) => c.issuer.equals(c.subject);
 
 /**
- * Completes the chain of each certificate (downloading missing issuers from their "CA issuers"
- * address) and downloads a CRL for every certificate that is not a root.
+ * Extra sources for chains outside the web's usual conventions (RISA's timestamp authority: issued
+ * straight by the GovCA root, which has no "CA issuers" address and publishes its list over LDAP).
+ */
+export interface ChainSources {
+  /** Issuer certificates to complete chains with (e.g. the GovCA anchors bundled with RISA's SDK). */
+  issuers?: () => Promise<Buffer[]>;
+  /** Reads a CRL from an ldap:// address. */
+  ldap?: (url: string) => Promise<Buffer>;
+}
+
+/**
+ * Completes the chain of each certificate (from `sources.issuers`, else downloading missing issuers
+ * from their "CA issuers" address) and fetches a CRL for every certificate that is not a root.
  * `known` revocation lists (e.g. Ruliba's own, made locally) are used instead of downloading.
  */
-export async function revocationData(certs: Buffer[], known: { issuer: Buffer; crl: Buffer }[] = []) {
+export async function revocationData(certs: Buffer[], known: { issuer: Buffer; crl: Buffer }[] = [], sources: ChainSources = {}) {
   const all: CertInfo[] = [];
   const add = (d: Buffer) => {
     if (!all.some((c) => c.der.equals(d))) all.push(parseCert(d));
@@ -48,6 +59,13 @@ export async function revocationData(certs: Buffer[], known: { issuer: Buffer; c
   for (let i = 0; i < all.length; i++) {
     const c = all[i];
     if (isSelfIssued(c) || all.some((x) => x.subject.equals(c.issuer))) continue;
+    if (sources.issuers) {
+      const issuer = (await sources.issuers()).find((d) => parseCert(d).subject.equals(c.issuer));
+      if (issuer) {
+        add(issuer);
+        continue;
+      }
+    }
     for (const url of caIssuerUrls(c)) {
       const got = await download(url, 'issuer certificate');
       // Usually one DER certificate; some authorities serve a PKCS#7 bundle (.p7c).
@@ -64,13 +82,13 @@ export async function revocationData(certs: Buffer[], known: { issuer: Buffer; c
       if (!crls.some((x) => x.equals(local.crl))) crls.push(local.crl);
       continue;
     }
-    const urls = crlUrls(c);
+    const urls = allCrlUris(c).filter((u) => !/^ldap:/i.test(u) || sources.ldap);
     if (!urls.length) throw new Error('A certificate in the chain has no revocation list address');
     let crl: Buffer | null = null;
     let lastError: unknown;
     for (const url of urls) {
       try {
-        crl = await download(url, 'revocation list');
+        crl = /^ldap:/i.test(url) ? await sources.ldap!(url) : await download(url, 'revocation list');
         break;
       } catch (e) {
         lastError = e;

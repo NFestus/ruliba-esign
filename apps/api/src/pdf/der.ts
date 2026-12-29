@@ -153,6 +153,12 @@ export function crlUrls(c: CertInfo) {
   return v ? uris(v).filter((u) => /^https?:\/\//i.test(u)) : [];
 }
 
+/** Every CRL address of a certificate, http(s) and ldap (GovCA's root publishes its list over LDAP only). */
+export function allCrlUris(c: CertInfo) {
+  const v = c.extensions.get(OID.crlDistributionPoints);
+  return v ? uris(v).filter((u) => /^(https?|ldap):\/\//i.test(u)) : [];
+}
+
 /** "CA issuers" URLs: where the certificate of the issuer can be downloaded. */
 export function caIssuerUrls(c: CertInfo) {
   const v = c.extensions.get(OID.authorityInfoAccess);

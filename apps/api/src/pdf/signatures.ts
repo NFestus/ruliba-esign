@@ -142,6 +142,13 @@ function checkToken(token: Buffer) {
 
 const commonName = (subject: string | null) => (subject ? (/(?:^|\n)CN=([^\n]+)/.exec(subject)?.[1] ?? subject.split('\n')[0]) : null);
 
+/** A timestamp authority's name with its organisation ("TSA (RISA)"), since some are named only "TSA". */
+const authorityName = (subject: string | null) => {
+  const cn = commonName(subject);
+  const o = subject ? /(?:^|\n)O=([^\n]+)/.exec(subject)?.[1] : undefined;
+  return cn && o && !cn.includes(o) ? `${cn} (${o})` : cn;
+};
+
 function checkOne(pdf: Buffer, range: number[]): SignatureCheck {
   const [a, b, c, d] = range;
   const base: SignatureCheck = { kind: 'signature', intact: false, problem: null, signerCertificate: null, signedAt: null, timeSource: null, timestampAuthority: null, certificateValidAtSigning: null, coversWholeFile: c + d === pdf.length, certification: null };
@@ -165,7 +172,7 @@ function checkOne(pdf: Buffer, range: number[]): SignatureCheck {
         problem: !matches ? 'The document was changed after this timestamp.' : t.ok ? null : 'The timestamp does not match its certificate.',
         signedAt: t.time,
         timeSource: 'trusted timestamp',
-        timestampAuthority: commonName(t.authority),
+        timestampAuthority: authorityName(t.authority),
       };
     }
 
@@ -180,7 +187,7 @@ function checkOne(pdf: Buffer, range: number[]): SignatureCheck {
         if (t.ok && matches) {
           out.signedAt = t.time;
           out.timeSource = 'trusted timestamp';
-          out.timestampAuthority = commonName(t.authority);
+          out.timestampAuthority = authorityName(t.authority);
         } else if (out.intact) {
           out.intact = false;
           out.problem = 'The trusted timestamp on this signature is damaged or belongs to another signature.';
