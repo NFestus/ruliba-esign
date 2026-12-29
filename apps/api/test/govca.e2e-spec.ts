@@ -240,6 +240,20 @@ describe('National level (GovCA) stamp', () => {
       await upload(personalPfx, 'wrong').expect(400);
       const ok = (await upload(personalPfx, PASSWORD).expect(200)).body;
       expect(ok.certificate).toMatchObject({ holderName: 'Jane Doe', expired: false }); // the stand-in names every individual certificate Jane Doe
+      // Removing it and adding the same file again works (the earlier record is reused, not duplicated)
+      await http.delete('/api/govca/my-certificate').set(sender).expect(200);
+      expect((await upload(personalPfx, PASSWORD).expect(200)).body.certificate).toMatchObject({ holderName: 'Jane Doe', expired: false });
+      // An unexpected failure inside GovCA's check shows a readable message, not "Internal server error"
+      const check = fake.sdk.check;
+      fake.sdk.check = async () => {
+        throw new TypeError('fetch failed');
+      };
+      try {
+        const res = await upload(personalPfx, PASSWORD).expect(422);
+        expect(res.body.message).toMatch(/GovCA's check could not be completed \(fetch failed\)/);
+      } finally {
+        fake.sdk.check = check;
+      }
     });
 
     it('a signer who chooses GovCA adds it once everyone has signed; then the document completes', async () => {

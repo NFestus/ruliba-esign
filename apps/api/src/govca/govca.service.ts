@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Inject, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { and, asc, count, desc, eq, isNull } from 'drizzle-orm';
 import { X509Certificate } from 'node:crypto';
 import { AuditService } from '../audit/audit.service';
@@ -160,7 +160,7 @@ export class GovcaService {
       status = await sdk.check(pfx, password);
     } catch (e) {
       if (e instanceof GovcaError && CERTIFICATE_PROBLEMS.includes(e.code)) await this.recordRefusal(who, e.code, null);
-      throw explain(e);
+      throw this.unexpected(e, 'checking the certificate');
     }
     if (!status.valid) {
       await this.recordRefusal(who, status.verdict, status.certificate?.commonName ?? info?.commonName ?? null);
@@ -175,6 +175,37 @@ export class GovcaService {
     }
     const x509 = new X509Certificate(der);
     return { info, status, x509, fingerprint: x509.fingerprint256.replace(/:/g, '').toLowerCase() };
+  }
+
+  /**
+   * RISA's codes become plain messages (explain). Anything else the SDK or the network throws (no
+   * answer from GovCA, an engine fault) is logged in full for the IT office and shown as a readable
+   * message, never as "Internal server error".
+   */
+  private unexpected(e: unknown, doing: string): Error {
+    if (e instanceof GovcaError || e instanceof HttpException) return explain(e);
+    this.log.error(`Unexpected failure while ${doing}: ${(e as Error)?.stack ?? String(e)}`);
+    return new UnprocessableEntityException({
+      message: `GovCA's check could not be completed (${String((e as Error)?.message ?? e).slice(0, 160)}). Try again in a few minutes; if it keeps failing, tell the IT office.`,
+      code: 'GOVCA_CHECK_FAILED',
+    });
+  }
+
+  /**
+   * Stores a checked certificate. The same certificate added again after it was removed or replaced
+   * reuses its earlier row (fingerprints are unique and the row is kept for the audit trail), instead
+   * of failing on the unique key.
+   */
+  private async saveCertificate(tx: Parameters<Parameters<Database['transaction']>[0]>[0], values: typeof signingCertificates.$inferInsert) {
+    const same = await tx.query.signingCertificates.findFirst({ where: eq(signingCertificates.fingerprintSha256, values.fingerprintSha256) });
+    if (same) {
+      if (!same.revokedAt) throw new ConflictException('This certificate is already registered in eSign.');
+      await tx.update(signingCertificates).set({ ...values, revokedAt: null, revokeReason: null }).where(eq(signingCertificates.id, same.id));
+      return;
+    }
+    const serialTaken = await tx.query.signingCertificates.findFirst({ where: eq(signingCertificates.serialNumber, values.serialNumber) });
+    if (serialTaken) throw new ConflictException('A different certificate with the same serial number is already registered. Tell the IT office.');
+    await tx.insert(signingCertificates).values(values);
   }
 
   /**
@@ -207,7 +238,7 @@ export class GovcaService {
     if (replaced?.fingerprintSha256 === fingerprint) throw new ConflictException('This certificate is already the one in use.');
     await this.db.transaction(async (tx) => {
       if (replaced) await tx.update(signingCertificates).set({ revokedAt: new Date(), revokeReason: 'Replaced by a new GovCA certificate' }).where(eq(signingCertificates.id, replaced.id));
-      await tx.insert(signingCertificates).values({
+      await this.saveCertificate(tx, {
         kind: 'ORGANIZATION_SEAL',
         level: 'GOVCA',
         holderName: info.commonName.slice(0, 160),
@@ -287,7 +318,7 @@ export class GovcaService {
     try {
       r = await sdk.authenticate(pfx, password);
     } catch (e) {
-      throw explain(e);
+      throw this.unexpected(e, 'checking the certificate');
     }
     if (r.status === 'AUTHENTICATED') return;
     if (r.status === 'WRONG_PASSWORD') {
@@ -414,7 +445,7 @@ export class GovcaService {
     if (taken) throw new ConflictException('This certificate is already registered to someone else in eSign.');
     await this.db.transaction(async (tx) => {
       if (replaced) await tx.update(signingCertificates).set({ revokedAt: new Date(), revokeReason: 'Replaced by the holder' }).where(eq(signingCertificates.id, replaced.id));
-      await tx.insert(signingCertificates).values({
+      await this.saveCertificate(tx, {
         kind: 'PERSONAL',
         level: 'GOVCA',
         userId: user.id,
