@@ -12,6 +12,7 @@ interface Summary {
   byType: { type: string; sent: number; completed: number }[];
   byMonth: { month: string; sent: number; completed: number }[];
   pagesNotPrinted: number;
+  signingSpeed?: { kind: string; count: number; median_ms: number | null; max_ms: number | null; slow: number }[];
 }
 interface Due {
   id: string;
@@ -26,6 +27,51 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
 const yearStart = () => `${new Date().getFullYear()}-01-01`;
 const hours = (h: number | null) => (h === null ? '–' : h < 1 ? 'Under an hour' : h < 48 ? `${Math.round(h)} hours` : `${Math.round(h / 24)} days`);
 const month = (m: string) => new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' }).format(new Date(`${m}-01T12:00:00Z`));
+
+const seconds = (ms: number | null) => (ms === null ? '–' : `${(ms / 1000).toLocaleString('en-GB', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} s`);
+
+/** How long each digital signature took; RISA expects 0.3 to 1.5 seconds. */
+function SigningSpeed({ rows }: { rows: { kind: string; count: number; median_ms: number | null; max_ms: number | null; slow: number }[] }) {
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h2>Signing speed</h2>
+      </div>
+      <p className="small muted" style={{ padding: '0 18px' }}>
+        How long each digital signature took to apply. RISA expects 0.3 to 1.5 seconds; if many take longer, tell the IT office (it can point to a network or server problem).
+      </p>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Signature</th>
+            <th className="num">Applied</th>
+            <th className="num">Typical</th>
+            <th className="num">Longest</th>
+            <th className="num">Over 1.5 s</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 && (
+            <tr>
+              <td colSpan={5} className="muted">
+                No signatures timed in this period yet.
+              </td>
+            </tr>
+          )}
+          {rows.map((r) => (
+            <tr key={r.kind}>
+              <td>{r.kind}</td>
+              <td className="num">{r.count}</td>
+              <td className="num">{seconds(r.median_ms)}</td>
+              <td className="num">{seconds(r.max_ms)}</td>
+              <td className="num">{r.slow}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
 
 function Breakdown({ title, rows, label }: { title: string; rows: { sent: number; completed: number }[]; label: (r: never) => string }) {
   return (
@@ -146,6 +192,7 @@ export function ReportsPage() {
             <Breakdown title="By document type" rows={q.data.byType} label={(r: { type: string }) => r.type} />
           </div>
           <Breakdown title="By month" rows={q.data.byMonth} label={(r: { month: string }) => month(r.month)} />
+          <SigningSpeed rows={q.data.signingSpeed ?? []} />
           <section className="panel">
             <div className="panel-head">
               <h2>Retention review</h2>

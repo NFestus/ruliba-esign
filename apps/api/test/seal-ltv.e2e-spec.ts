@@ -15,6 +15,7 @@ import { DbService } from '../src/db/db';
 import { body, children, der, nul, oid, OID, octets, parseCert, readTlv, seq, uint } from '../src/pdf/der';
 import { certDer, makeCrl } from '../src/pdf/ltv';
 import { makeCertificate, nativeRsaKey, SealService } from '../src/pdf/seal.service';
+import { checkPdfSignatures } from '../src/pdf/signatures';
 import { readToken } from '../src/pdf/timestamp';
 import { createApp, resetDatabase } from './helpers';
 
@@ -163,6 +164,40 @@ describe('Seal with trusted timestamp and long-term validation data', () => {
       // Ruliba's revocation list is properly signed by the authority
       execFileSync('openssl', ['crl', '-inform', 'DER', '-in', w('ca.crl', await sealer.crl()), '-CAfile', join(dir, 'ca.pem'), '-noout'], { stdio: 'pipe' });
     }
+  });
+
+  it('certifies the seal so later changes are detected, and the signature check reads it back', async () => {
+    const { sealed, certified, durationMs } = await sealer.seal(await samplePdf(), 'Signed by all parties with Ruliba Clays eSign');
+    expect(certified).toBe(true);
+    expect(durationMs).toBeGreaterThan(0);
+    const doc = await PDFDocument.load(sealed);
+    expect(doc.catalog.get(PDFName.of('Perms'))).toBeDefined();
+
+    const report = await checkPdfSignatures(sealed);
+    expect(report.signatures).toHaveLength(1);
+    expect(report.signatures[0]).toMatchObject({ kind: 'signature', intact: true, problem: null, timeSource: 'trusted timestamp', timestampAuthority: 'Test TSA', certificateValidAtSigning: true, certification: 1 });
+    expect(report.signatures[0].signerCertificate?.subject).toContain('Ruliba Clays Ltd - Document Seal');
+    expect(report.afterLastSignature).toBe('validation data'); // the DSS, nothing else
+
+    // One changed byte inside the signed part: the signature no longer matches
+    const { signedEnd } = signatureOf(sealed);
+    const at = sealed.indexOf('Sales contract') > 0 ? sealed.indexOf('Sales contract') : 200;
+    const tampered = Buffer.from(sealed);
+    tampered[Math.min(at, signedEnd - 100)] ^= 0x01;
+    const bad = await checkPdfSignatures(tampered);
+    expect(bad.signatures[0].intact).toBe(false);
+
+    // Content added after the seal (a new version of the page): the signature still verifies over
+    // its part, but the check reports the change
+    const page = doc.getPages()[0].ref;
+    const appended = Buffer.concat([sealed, Buffer.from(`\n${page.objectNumber} 0 obj\n<< /Type /Page /MediaBox [0 0 10 10] >>\nendobj\n%%EOF\n`)]);
+    const changed = await checkPdfSignatures(appended);
+    expect(changed.signatures[0].intact).toBe(true);
+    expect(changed.afterLastSignature).toBe('other');
+
+    // When staff will add personal GovCA signatures, the seal still allows further signatures only
+    const open = await sealer.seal(await samplePdf(), 'x', { allowedChanges: 2 });
+    expect((await checkPdfSignatures(open.sealed)).signatures[0].certification).toBe(2);
   });
 
   it('publishes the revocation list without sign-in', async () => {

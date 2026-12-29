@@ -8,6 +8,7 @@ import { ZodPipe } from '../common/zod.pipe';
 import { Database, DbService } from '../db/db';
 import { documentFiles, documents, fieldValues, recipients, users } from '../db/schema';
 import { StorageService } from '../files/storage.service';
+import { SLOW_SIGNING_MS } from '../pdf/seal.service';
 
 /** Unfinished documents an administrator may delete. Completed ones go only through the retention review. */
 const DELETABLE = ['VOIDED', 'DECLINED', 'EXPIRED'];
@@ -63,7 +64,18 @@ export class ReportsController {
       select coalesce(sum(coalesce(f.page_count, 1) * (select count(*) from recipients r where r.document_id = d.id)), 0)::int pages
       from documents d join document_files f on f.document_id = d.id and f.kind in ('CONVERTED','ORIGINAL') and f.mime_type = 'application/pdf'
       where ${where} and d.status = 'COMPLETED'`);
-    return { range: r, totals, byDepartment, byType, byMonth, pagesNotPrinted: paper?.pages ?? 0 };
+    // Signing speed (RISA: a signature or certification normally takes 0.3 to 1.5 seconds), from the
+    // times the finaliser and the GovCA calls record in the audit log.
+    const signingSpeed = await q<{ kind: string; count: number; median_ms: number | null; max_ms: number | null; slow: number }>(sql`
+      with t as (
+        select k.kind, (e.details ->> k.key)::int ms from audit_events e
+        cross join (values ('Ruliba seal', 'sealMs'), ('GovCA stamp', 'stampMs'), ('Personal GovCA signature', 'signMs')) k(kind, key)
+        where e.type in ('document.completed', 'document.awaiting_govca_signatures', 'recipient.govca_signed')
+          and e.details ? k.key and e.occurred_at >= ${r.from}::date and e.occurred_at < (${r.to}::date + 1))
+      select kind, count(*)::int count, round(percentile_cont(0.5) within group (order by ms))::int median_ms, max(ms)::int max_ms,
+        count(*) filter (where ms > ${SLOW_SIGNING_MS})::int slow
+      from t group by kind order by kind`);
+    return { range: r, totals, byDepartment, byType, byMonth, pagesNotPrinted: paper?.pages ?? 0, signingSpeed };
   }
 
   @Get('reports/documents.csv')

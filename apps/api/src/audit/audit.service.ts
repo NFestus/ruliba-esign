@@ -102,7 +102,8 @@ export class AuditService {
     const where: SQL[] = [];
     if (p.documentId) where.push(eq(auditEvents.documentId, p.documentId));
     if (p.actorUserId) where.push(eq(auditEvents.actorUserId, p.actorUserId));
-    if (p.type) where.push(like(auditEvents.type, `${p.type.replace(/[%_\\]/g, '')}%`));
+    // Escaped, not removed: most event types contain "_" (e.g. govca.certificate_refused).
+    if (p.type) where.push(like(auditEvents.type, `${p.type.replace(/[%_\\]/g, '\\$&')}%`));
     if (p.beforeId) where.push(lt(auditEvents.id, p.beforeId));
     return this.db
       .select()

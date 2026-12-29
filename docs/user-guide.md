@@ -115,7 +115,7 @@ Signed documents cannot be deleted: they are the evidence if a contract is ever 
 
 ## 7. Check a document
 
-**Check a document** in the menu (or https://esign.ruliba.com/check, which anyone can use without signing in): upload a PDF to learn whether it is exactly a copy signed through eSign, unchanged. Send suppliers and banks this link if they want to confirm a contract.
+**Check a document** in the menu (or https://esign.ruliba.com/check, which anyone can use without signing in): upload a PDF to learn whether it is exactly a copy signed through eSign, unchanged. Send suppliers and banks this link if they want to confirm a contract. The page also lists each digital signature in the file with ticks for: signature valid and content unchanged, certificate trusted, certificate valid when signed, and the signing time.
 
 ## 8. Your account
 

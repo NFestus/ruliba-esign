@@ -206,14 +206,16 @@ export class FinalizerService {
         return true;
       }
 
-      const { sealed: signed, certificateFingerprint, timestampedAt } = await this.sealer.seal(stamped, 'Signed by all parties with Ruliba Clays eSign');
+      // Locked against any later change, except staff adding the personal GovCA signatures they chose.
+      const allowedChanges = doc.recipients.some((r) => r.role === 'SIGNER' && r.govcaRequestedAt) ? 2 : 1;
+      const { sealed: signed, certificateFingerprint, timestampedAt, durationMs: sealMs } = await this.sealer.seal(stamped, 'Signed by all parties with Ruliba Clays eSign', { allowedChanges });
       const sha = sha256Hex(signed);
       const key = this.storage.newKey(`documents/${documentId}`);
       const { wrappedKey } = await this.storage.put(key, signed);
       const { sealed: cert } = await this.sealer.seal(await certificatePdf(record), 'Certificate of completion issued by Ruliba Clays eSign');
       const certKey = this.storage.newKey(`documents/${documentId}`);
       const certStored = await this.storage.put(certKey, cert);
-      const { sealed: only } = await this.sealer.seal(docOnly, 'Signed by all parties with Ruliba Clays eSign');
+      const { sealed: only } = await this.sealer.seal(docOnly, 'Signed by all parties with Ruliba Clays eSign', { allowedChanges });
       const onlyKey = this.storage.newKey(`documents/${documentId}`);
       const onlyStored = await this.storage.put(onlyKey, only);
       await tx.insert(documentFiles).values({
@@ -255,7 +257,7 @@ export class FinalizerService {
       await tx.update(documents).set({ completedAt }).where(eq(documents.id, documentId));
       outbox.push(
         ...(await this.completeOrWait(tx, doc, { id: file.id, size: signed.length, sha }, {
-          details: { signedFileSha256: sha, certificateSha256: sha256Hex(cert), documentOnlySha256: sha256Hex(only), preparedSha256: prepared.sha256, signers: signers.length, fieldsStamped: stamp.length, sealCertificate: certificateFingerprint, trustedTimestamp: timestampedAt?.toISOString() ?? null },
+          details: { signedFileSha256: sha, certificateSha256: sha256Hex(cert), documentOnlySha256: sha256Hex(only), preparedSha256: prepared.sha256, signers: signers.length, fieldsStamped: stamp.length, sealCertificate: certificateFingerprint, trustedTimestamp: timestampedAt?.toISOString() ?? null, lockedAgainstChanges: allowedChanges === 1 ? 'no changes allowed' : 'only further signatures allowed', sealMs },
         })),
       );
       return true;
@@ -368,6 +370,7 @@ export class FinalizerService {
               timestampSource: stampedDoc.timestampSource,
               trustedTimestamp: stampedDoc.signingTime,
               stampedBy: by.name,
+              ...(stampedDoc.durationMs !== undefined ? { stampMs: stampedDoc.durationMs } : {}),
             },
           })),
         );
@@ -471,7 +474,7 @@ export class FinalizerService {
             documentId,
             recipientId: me.id,
             docSha256: sha,
-            details: { previousFileSha256: sealed.sha256, signedFileSha256: sha, ...(onlySha ? { documentOnlySha256: onlySha } : {}), certificate: certificate.fingerprint, holder: certificate.holder, padesLevel: result.padesLevel, timestampSource: result.timestampSource, trustedTimestamp: result.signingTime },
+            details: { previousFileSha256: sealed.sha256, signedFileSha256: sha, ...(onlySha ? { documentOnlySha256: onlySha } : {}), certificate: certificate.fingerprint, holder: certificate.holder, padesLevel: result.padesLevel, timestampSource: result.timestampSource, trustedTimestamp: result.signingTime, ...(result.durationMs !== undefined ? { signMs: result.durationMs } : {}) },
           },
           tx,
         );

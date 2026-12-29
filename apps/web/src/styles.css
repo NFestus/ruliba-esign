@@ -497,6 +497,13 @@ ol.steps li { margin-bottom: 6px; }
 .verdict .mark { flex: none; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font: 700 22px/1 var(--font-head); }
 .verdict.good .mark { background: var(--ok-bg); color: var(--ok); }
 .verdict.bad .mark { background: var(--danger-bg); color: var(--danger); }
+.verdict h3 { font-size: var(--fs-lg); margin: 0 0 8px; }
+.sig-list { margin: 0; padding-left: 20px; display: grid; gap: 12px; }
+.sig-checks { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 3px; font-size: var(--fs-md); }
+.sig-check span { display: inline-block; width: 16px; font-weight: 700; color: var(--muted); }
+.sig-check.good span { color: var(--ok); }
+.sig-check.bad { color: var(--danger); }
+.sig-check.bad span { color: var(--danger); }
 .verify-wrap { max-width: 640px; }
 
 .figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }

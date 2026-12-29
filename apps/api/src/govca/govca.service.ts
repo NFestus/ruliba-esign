@@ -9,7 +9,8 @@ import { AppConfig, CONFIG } from '../config';
 import { Database, DbService } from '../db/db';
 import { documents, settings, signingCertificates } from '../db/schema';
 import { FinalizerService, StampConflict, WaiveForbidden } from '../documents/finalizer.service';
-import { GovcaError, GovcaSdk, loadGovcaSdk } from './govca-sdk';
+import { SLOW_SIGNING_MS } from '../pdf/seal.service';
+import { GovcaError, GovcaSdk, GovcaStampResult, loadGovcaSdk } from './govca-sdk';
 
 const SETTINGS_KEY = 'govca';
 interface GovcaSettings {
@@ -17,6 +18,9 @@ interface GovcaSettings {
   addedBy?: { id: string; name: string } | null;
   addedAt?: string | null;
 }
+
+/** SDK codes that mean the certificate itself was refused (RISA: reject it and log the event). */
+const CERTIFICATE_PROBLEMS = ['CERTIFICATE_REVOKED', 'CERTIFICATE_UNTRUSTED', 'INVALID_CERTIFICATE'];
 
 /** RISA's error codes in plain words for staff. */
 function explain(e: unknown): Error {
@@ -137,7 +141,7 @@ export class GovcaService {
   }
 
   /** Opens a PKCS#12 with its password and has GovCA check it; refuses anything GovCA does not accept. */
-  private async openChecked(pfx: Buffer | undefined, password: string) {
+  private async openChecked(pfx: Buffer | undefined, password: string, who: { actor: AuthUser; meta: RequestMeta; kind: 'organisation' | 'personal' }) {
     if (!pfx?.length) throw new BadRequestException('Choose the certificate file (.pfx or .p12).');
     if (!password) throw new BadRequestException('Enter the certificate password.');
     const sdk = await this.availableSdk();
@@ -149,12 +153,14 @@ export class GovcaService {
       info = await sdk.inspect(pfx, password);
       status = await sdk.check(pfx, password);
     } catch (e) {
+      if (e instanceof GovcaError && CERTIFICATE_PROBLEMS.includes(e.code)) await this.recordRefusal(who, e.code, null);
       throw explain(e);
     }
     if (!status.valid) {
+      await this.recordRefusal(who, status.verdict, status.certificate?.commonName ?? info?.commonName ?? null);
       const why: Record<string, string> = {
-        EXPIRED: 'This certificate has expired. Renew it with GovCA.',
-        REVOKED: 'GovCA reports this certificate as withdrawn (revoked).',
+        EXPIRED: 'This certificate has expired. Please renew it with GovCA before signing.',
+        REVOKED: 'This certificate has been revoked and can no longer be used. Contact RISA (pki@risa.gov.rw).',
         UNTRUSTED: 'This certificate was not issued by GovCA (Rwanda national PKI).',
         OWNERSHIP_NOT_PROVEN: 'The file does not contain the private key that belongs to this certificate.',
         STATUS_UNKNOWN: "GovCA could not confirm this certificate's status. Check the server's internet connection and try again.",
@@ -165,8 +171,31 @@ export class GovcaService {
     return { info, status, x509, fingerprint: x509.fingerprint256.replace(/:/g, '').toLowerCase() };
   }
 
+  /**
+   * RISA: a revoked, expired or untrusted certificate is refused and the refusal is kept in the audit
+   * log. Written outside any transaction, so it stays even though the request fails.
+   */
+  private async recordRefusal(who: { actor: AuthUser; meta: RequestMeta; kind: 'organisation' | 'personal' }, reason: string, holder: string | null, documentId?: string) {
+    this.log.warn(`GovCA refused a ${who.kind} certificate (${reason})`);
+    await this.audit.record({ type: 'govca.certificate_refused', meta: who.meta, actor: who.actor, documentId: documentId ?? null, details: { certificate: who.kind, reason, holder } }).catch((e: Error) => this.log.error(`Refusal not recorded: ${e.message}`));
+  }
+
+  /** Times an SDK signing call (RISA expects 0.3 to 1.5 seconds) and records certificate refusals. */
+  private async timed(what: 'stamp' | 'personal signature', run: () => Promise<GovcaStampResult>, who: { actor: AuthUser; meta: RequestMeta; kind: 'organisation' | 'personal' }, documentId: string): Promise<GovcaStampResult> {
+    const started = Date.now();
+    try {
+      const r = await run();
+      const durationMs = Date.now() - started;
+      if (durationMs > SLOW_SIGNING_MS) this.log.warn(`GovCA ${what} of ${documentId} took ${durationMs} ms (RISA expects 300-1500 ms)`);
+      return { ...r, durationMs };
+    } catch (e) {
+      if (e instanceof GovcaError && CERTIFICATE_PROBLEMS.includes(e.code)) await this.recordRefusal(who, e.code, null, documentId);
+      throw explain(e);
+    }
+  }
+
   async addCertificate(pfx: Buffer | undefined, password: string, by: AuthUser, meta: RequestMeta) {
-    const { info, status, x509, fingerprint } = await this.openChecked(pfx, password);
+    const { info, status, x509, fingerprint } = await this.openChecked(pfx, password, { actor: by, meta, kind: 'organisation' });
     if (info.individual) throw explain(new GovcaError('STAMPING_NOT_ALLOWED', 'individual certificate'));
     const replaced = await this.currentCertificate();
     if (replaced?.fingerprintSha256 === fingerprint) throw new ConflictException('This certificate is already the one in use.');
@@ -251,13 +280,7 @@ export class GovcaService {
           {
             certificateFingerprint: cert.fingerprintSha256,
             holder: cert.holderName,
-            stamp: async (pdf, what) => {
-              try {
-                return await sdk.certify(pdf, pfx, password, `${id}:${what}:${by.id}`);
-              } catch (e) {
-                throw explain(e);
-              }
-            },
+            stamp: (pdf, what) => this.timed('stamp', () => sdk.certify(pdf, pfx, password, `${id}:${what}:${by.id}`), { actor: by, meta, kind: 'organisation' }, id),
           },
           by,
           meta,
@@ -298,7 +321,7 @@ export class GovcaService {
 
   /** A staff member registers their own (individual) GovCA certificate. The password is not kept. */
   async addMyCertificate(pfx: Buffer | undefined, password: string, user: AuthUser, meta: RequestMeta) {
-    const { info, status, x509, fingerprint } = await this.openChecked(pfx, password);
+    const { info, status, x509, fingerprint } = await this.openChecked(pfx, password, { actor: user, meta, kind: 'personal' });
     if (!info.individual) throw new UnprocessableEntityException("This is an organisation certificate. Add your personal (individual) GovCA certificate here; Ruliba's organisation certificate is managed by the administrator.");
     const replaced = await this.personalCertificate(user.id);
     if (replaced?.fingerprintSha256 === fingerprint) throw new ConflictException('This certificate is already the one in use.');
@@ -354,13 +377,7 @@ export class GovcaService {
       return await this.finalizer.applyPersonalSignature(
         documentId,
         user,
-        async (pdf) => {
-          try {
-            return await sdk.sign(pdf, pfx, password, `${documentId}:${user.id}`);
-          } catch (e) {
-            throw explain(e);
-          }
-        },
+        (pdf) => this.timed('personal signature', () => sdk.sign(pdf, pfx, password, `${documentId}:${user.id}`), { actor: user, meta, kind: 'personal' }, documentId),
         { fingerprint: cert.fingerprintSha256, holder: cert.holderName },
         meta,
       );

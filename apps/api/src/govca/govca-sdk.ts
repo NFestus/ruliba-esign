@@ -36,6 +36,8 @@ export interface GovcaStampResult {
   padesLevel: string | null;
   signingTime: string | null;
   timestampSource: string | null;
+  /** How long the SDK call took (measured by GovcaService; RISA expects 300-1500 ms). */
+  durationMs?: number;
 }
 
 export interface GovcaSdk {

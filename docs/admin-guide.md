@@ -134,6 +134,12 @@ Ask RISA (pki@risa.gov.rw) for a **test** organisation certificate and a **test*
 
 `https://esign.ruliba.com/check` is public, no sign-in. A supplier, bank, auditor or court uploads a PDF and learns whether it is exactly a copy signed through eSign, with the title, reference, signers and dates. The file is only fingerprinted, not stored. Staff find the same page under **Check a document** in the menu.
 
+The page also checks every digital signature in the file on its own, as RISA's PKI guidelines require, and shows for each one: the signature is valid and the signed content unchanged; the certificate is trusted (Ruliba's seal, or a GovCA certificate registered in eSign); the certificate was valid when the signature was made; when it was signed (and by which timestamp service); and whether the file is locked. A red line warns when something other than validation data was added after the last signature. This works even for a PDF that is not in our records.
+
+**Locked files.** Every sealed copy is *certified*: no change at all is allowed afterwards, so any edit, comment or extra signature makes the seal show as broken in Adobe Reader and on this page. When a signer chose to add their personal GovCA signature, the copy allows further signatures only (a signature from a certificate nobody trusts is still shown as not trusted). eSign does not add "no printing / no editing" PDF settings: RISA calls them optional, any PDF tool can remove them, and staff need to print signed contracts; the certification above is the protection that cannot be removed.
+
+**Refused certificates.** When GovCA reports a certificate as revoked, expired or not issued by GovCA (when it is added, or at stamping or signing), eSign refuses it with a plain message and records **govca.certificate_refused** in the activity log.
+
 A copy that has been printed and scanned, re-saved, or "printed to PDF" will not match: that is the point.
 
 ## 9. Reports and retention
@@ -142,6 +148,7 @@ A copy that has been printed and scanned, re-saved, or "printed to PDF" will not
 
 - Documents sent, completed, still open, declined/cancelled/expired; typical time to complete; pages not printed. Choose the period at the top.
 - By department, by document type, by month.
+- **Signing speed**: how long each digital signature took (Ruliba seal, GovCA stamp, personal GovCA signatures): how many, typical, longest, and how many took over 1.5 seconds. RISA expects 0.3 to 1.5 seconds. If many are slower, tell the IT office: it usually means the timestamp service or the network is slow.
 - **Export list (CSV)** opens in Excel. Each export is logged.
 
 **Retention review** (bottom of Reports) lists completed documents older than the "keep for" period of their type. **Nothing is deleted automatically.** An administrator can **Delete files** with a reason (e.g. the retention decision reference): the PDFs are deleted for good; the record, fingerprints and activity log remain, so it is still on record that the document was signed. Never delete files of a document under dispute or legal hold.

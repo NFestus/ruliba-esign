@@ -1386,7 +1386,7 @@ paths:
                   format: binary
       responses:
         '200':
-          description: '{ match, sha256, kind, sealed, title, referenceNo, completedAt, signers: [{ fullName, completedAt }] }'
+          description: '{ match, sha256, kind, sealed, title, referenceNo, completedAt, signers: [{ fullName, completedAt }], signatures, changedAfterLastSignature, allGood }. Title, reference and signers only when match is true. Each item of signatures (every digital signature in the file, checked cryptographically whether or not it matches our records): { kind: signature | document timestamp, signer, issuer, trusted, trustedAs, intact, problem, signedAt, timeSource, timestampAuthority, certificateValidAtSigning, certificateValidUntil, locked }. trusted = the certificate is Ruliba''s seal or a GovCA certificate registered here. changedAfterLastSignature = something other than validation data (DSS) was added after the last signature.'
   /verify/authority-certificate:
     get:
       summary: 'Public: the Ruliba Clays eSign Authority certificate (PEM), to add to a PDF reader''s trusted list'

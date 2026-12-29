@@ -1,5 +1,4 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { pdflibAddPlaceholder } from '@signpdf/placeholder-pdf-lib';
 import { findByteRange, Signer } from '@signpdf/utils';
 import { and, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import forge from 'node-forge';
@@ -12,9 +11,12 @@ import { Database, DbService } from '../db/db';
 import { signingCertificates } from '../db/schema';
 import { nul, octets, oid, OID, parseCert, seq } from './der';
 import { appendDss, certDer, makeCrl, revocationData } from './ltv';
+import { addSealPlaceholder, AllowedChanges } from './placeholder';
 import { addSignatureTimestamp, TimestampToken } from './timestamp';
 
 const LOCK = 7_204_212;
+/** RISA: a signature or certification normally takes 0.3 to 1.5 seconds; longer points to a problem. */
+export const SLOW_SIGNING_MS = 1_500;
 const AUTHORITY_NAME = 'Ruliba Clays eSign Authority';
 const SEAL_NAME = 'Ruliba Clays Ltd - Document Seal';
 
@@ -133,23 +135,30 @@ export class SealService {
   /**
    * Digitally signs a finished PDF with the organisation seal (PKCS#7 detached, SHA-256), adds a
    * trusted timestamp (unless TSA_URL is "off") and the long-term validation data.
+   * The seal certifies the file (DocMDP): `allowedChanges` 1 = no change at all afterwards,
+   * 2 = only further signatures (staff adding their personal GovCA signatures).
    * Fails rather than producing a weaker seal; the worker retries unfinished documents.
    */
-  async seal(pdf: Buffer, reason: string): Promise<{ sealed: Buffer; certificateFingerprint: string; timestampedAt: Date | null }> {
+  async seal(
+    pdf: Buffer,
+    reason: string,
+    opts: { allowedChanges?: AllowedChanges } = {},
+  ): Promise<{ sealed: Buffer; certificateFingerprint: string; timestampedAt: Date | null; certified: boolean; durationMs: number }> {
+    const started = Date.now();
     const seal = await this.currentSeal();
     const ca = await this.authority();
     const key = this.crypto.decryptSecret(seal.privateKeyEnc!, `cert:${seal.serialNumber}`);
     const tsa = this.config.TSA_URL === 'off' ? null : this.config.TSA_URL;
 
     const doc = await PDFDocument.load(pdf, { updateMetadata: false });
-    pdflibAddPlaceholder({
-      pdfDoc: doc,
+    const { certified } = addSealPlaceholder(doc, {
       reason,
       contactInfo: 'sign@ruliba.com',
       name: 'Ruliba Clays Ltd',
       location: 'Kigali, Rwanda',
       signatureLength: tsa ? 32_000 : 12_000, // room for the timestamp token and its certificates
       appName: 'Ruliba Clays eSign',
+      allowedChanges: opts.allowedChanges ?? 1,
     });
     const withPlaceholder = Buffer.from(await doc.save({ useObjectStreams: false }));
     const signer = new SealSigner(key, [seal.certPem, ca.certPem], tsa);
@@ -159,7 +168,9 @@ export class SealService {
     const caDer = certDer(ca.certPem);
     const ltv = await revocationData([certDer(seal.certPem), caDer, ...(signer.token?.certificates ?? [])], [{ issuer: parseCert(caDer).subject, crl: await this.crl() }]);
     const sealed = await appendDss(signed, ltv);
-    return { sealed, certificateFingerprint: seal.fingerprintSha256, timestampedAt: signer.token?.time ?? null };
+    const durationMs = Date.now() - started;
+    if (durationMs > SLOW_SIGNING_MS) this.log.warn(`Sealing took ${durationMs} ms (RISA expects 300-1500 ms); check the timestamp service and the server load`);
+    return { sealed, certificateFingerprint: seal.fingerprintSha256, timestampedAt: signer.token?.time ?? null, certified, durationMs };
   }
 }
 

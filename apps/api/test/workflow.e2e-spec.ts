@@ -206,6 +206,7 @@ describe('Approvals, templates, reminders and reports', () => {
     const summary = await http.get('/api/reports/summary').set(admin).expect(200);
     expect(summary.body.totals.sent).toBeGreaterThanOrEqual(4);
     expect(summary.body.byDepartment[0].department).toBe('Procurement');
+    expect(Array.isArray(summary.body.signingSpeed)).toBe(true); // filled in once documents are sealed (signing.e2e)
     await http.get('/api/reports/summary').set(sender).expect(403);
 
     await http.patch(`/api/documents/${(await draft(frmId, null, '=HYPERLINK("http://evil")')).id}`).set(sender).send({}).expect(200);

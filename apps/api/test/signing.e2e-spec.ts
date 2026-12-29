@@ -282,8 +282,17 @@ describe('Preparing, sending and signing a document', () => {
     const check = await http.post('/api/verify').attach('file', signed.body as Buffer, 'copy.pdf').expect(200);
     expect(check.body).toMatchObject({ match: true, sealed: true, title: 'Supply agreement, Kigali Builders' });
     expect(check.body.signers.map((x: { fullName: string }) => x.fullName)).toEqual(['Finance Director', 'Jean Supplier']);
+    // Each signature is checked on its own: intact, made with Ruliba's seal, valid when made, locked
+    expect(check.body).toMatchObject({ allGood: true, changedAfterLastSignature: false });
+    expect(check.body.signatures).toEqual([
+      expect.objectContaining({ kind: 'signature', intact: true, trusted: true, trustedAs: 'Ruliba Clays eSign seal', certificateValidAtSigning: true, locked: 'no changes allowed', signer: 'Ruliba Clays Ltd - Document Seal' }),
+    ]);
     const other = await http.post('/api/verify').attach('file', await samplePdf(), 'other.pdf').expect(200);
-    expect(other.body.match).toBe(false);
+    expect(other.body).toMatchObject({ match: false, signatures: [], allGood: false });
+    // RISA: how long each seal took is recorded, and the report summarises it
+    const speed = (await http.get('/api/reports/summary').set(admin).expect(200)).body.signingSpeed;
+    expect(speed).toEqual([expect.objectContaining({ kind: 'Ruliba seal', count: expect.any(Number), median_ms: expect.any(Number), max_ms: expect.any(Number) })]);
+    expect(speed[0].count).toBeGreaterThanOrEqual(1);
     const pem = await http.get('/api/verify/authority-certificate').expect(200);
     expect(String(pem.text ?? pem.body)).toContain('BEGIN CERTIFICATE');
 

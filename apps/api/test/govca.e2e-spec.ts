@@ -18,7 +18,7 @@ const PASSWORD = 'Organisation-PFX-password';
  */
 function fakeSdk() {
   const calls = { certify: [] as { what: string; size: number }[], sign: [] as string[] };
-  const der = (pfx: Buffer) => (pfx.subarray(0, 4).toString() === 'IND:' ? pfx.subarray(4) : pfx);
+  const der = (pfx: Buffer) => (['IND:', 'REV:'].includes(pfx.subarray(0, 4).toString()) ? pfx.subarray(4) : pfx);
   const open = (pfx: Buffer, password: string) => {
     if (password !== PASSWORD) throw new GovcaError('WRONG_PASSWORD', 'wrong password');
     return der(pfx);
@@ -38,7 +38,11 @@ function fakeSdk() {
     version: async () => ({ engine: '1.1.2-test', runtime: 'node' }),
     certificateDer: (pfx, password) => open(pfx, password),
     inspect: async (pfx, password) => (open(pfx, password), info(pfx)),
-    check: async (pfx, password) => (open(pfx, password), { verdict: 'VALID', valid: true, detail: null, certificate: info(pfx) }),
+    check: async (pfx, password) => {
+      open(pfx, password);
+      const revoked = pfx.subarray(0, 4).toString() === 'REV:';
+      return { verdict: revoked ? 'REVOKED' : 'VALID', valid: !revoked, detail: null, certificate: info(pfx) };
+    },
     certify: async (document, pfx, password, signerId) => {
       open(pfx, password);
       calls.certify.push({ what: signerId.split(':')[1], size: document.length });
@@ -126,6 +130,11 @@ describe('National level (GovCA) stamp', () => {
     expect((await upload(orgPfx, 'wrong').expect(400)).body.message).toMatch(/password does not open/);
     const individual = Buffer.concat([Buffer.from('IND:'), orgPfx]);
     expect((await upload(individual, PASSWORD).expect(422)).body.message).toMatch(/individual certificate/);
+    // RISA: a revoked certificate is refused with a clear message, and the refusal is in the audit log
+    const revoked = Buffer.concat([Buffer.from('REV:'), orgPfx]);
+    expect((await upload(revoked, PASSWORD).expect(422)).body.message).toBe('This certificate has been revoked and can no longer be used. Contact RISA (pki@risa.gov.rw).');
+    const refusals = await http.get('/api/audit/events?type=govca.certificate_refused').set(admin).expect(200);
+    expect(JSON.stringify(refusals.body)).toContain('REVOKED');
     const ok = (await upload(orgPfx, PASSWORD).expect(200)).body;
     expect(ok.certificate).toMatchObject({ holderName: 'Ruliba Clays Ltd', addedBy: 'Test Admin', expired: false });
     expect(ok.enabled).toBe(false);
