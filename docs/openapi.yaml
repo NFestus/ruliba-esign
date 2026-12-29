@@ -1418,6 +1418,33 @@ paths:
       responses:
         '200':
           description: Status
+  /govca/personal-required:
+    put:
+      summary: 'Administrators: require every staff signer to sign with their own GovCA certificate ({ required }). Then /sign/session/complete needs govcaPassword from staff signers (checked against their registered certificate and with GovCA; never stored).'
+      responses:
+        '200':
+          description: Status (personalRequired)
+  /govca/documents/{id}/recipients/{recipientId}/exempt:
+    post:
+      summary: 'Sender or administrator: let this staff signer sign without a GovCA certificate, before they sign ({ reason }, 5-500 characters; audit govca.signer_exempted).'
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: recipientId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: '{ ok: true }'
+        '409':
+          $ref: '#/components/responses/Error'
   /govca/waiting:
     get:
       summary: 'Administrators: documents waiting for the national stamp (status AWAITING_STAMP).'

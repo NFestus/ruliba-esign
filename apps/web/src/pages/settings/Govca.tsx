@@ -20,6 +20,8 @@ export interface GovcaStatus {
     addedAt: string;
   } | null;
   waiting?: number;
+  /** Staff signers must sign with their own GovCA certificate (.pfx and password). */
+  personalRequired?: boolean;
 }
 
 export const useGovcaStatus = (enabled = true) => useQuery({ queryKey: ['govca-status'], queryFn: () => api<GovcaStatus>('/govca/status'), enabled, staleTime: 30_000 });
@@ -45,6 +47,10 @@ export function GovcaPanel() {
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => api<GovcaStatus>('/govca/enabled', { method: 'PUT', body: { enabled } }),
     onSuccess: (s) => qc.setQueryData(['govca-status'], s),
+  });
+  const required = useMutation({
+    mutationFn: (on: boolean) => api<GovcaStatus>('/govca/personal-required', { method: 'PUT', body: { required: on } }),
+    onSuccess: (st) => qc.setQueryData(['govca-status'], st),
   });
   const s = q.data;
   const cert = s?.certificate;
@@ -96,6 +102,29 @@ export function GovcaPanel() {
             <button className="btn-link" onClick={() => setAdding(true)} disabled={!s.software?.installed}>
               {cert ? 'Replace the certificate' : 'Add the organisation certificate'}
             </button>
+          </div>
+        )}
+        {s && admin && (
+          <div className="govca-required">
+            <h3>Staff signatures</h3>
+            <ErrorBox error={required.error} />
+            <label className={`switch ${!s.software?.installed ? 'disabled' : ''}`}>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={!!s.personalRequired}
+                disabled={!s.software?.installed || required.isPending}
+                onChange={(e) =>
+                  (!e.target.checked || window.confirm('From now on, every staff signer must add their own GovCA certificate (Settings, My signature) and type its password to sign. Staff without one cannot sign until the sender or an administrator lets them. Switch on?')) &&
+                  required.mutate(e.target.checked)
+                }
+              />
+              <span className="switch-track" aria-hidden="true" />
+              Staff must sign with their GovCA certificate (.pfx file and password)
+            </label>
+            <p className="small muted" style={{ marginTop: 6 }}>
+              Each staff member adds the certificate RISA gave them once, under Settings, My signature; they type its password every time they sign. Outside signers (suppliers, customers) sign as before. Switch this on only once staff have their certificates.
+            </p>
           </div>
         )}
         {s && admin && !!s.waiting && (

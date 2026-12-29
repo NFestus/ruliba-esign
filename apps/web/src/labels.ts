@@ -56,6 +56,14 @@ export const EVENT_LABELS: Record<string, string> = {
   'recipient.consented': 'Agreed to sign electronically',
   'recipient.signed': 'Signed',
   'recipient.declined': 'Declined to sign',
+  'recipient.govca_signed': 'Added their GovCA digital signature',
+  'recipient.govca_waived': 'Document completed without their GovCA signature',
+  'document.awaiting_stamp': 'Everyone signed: waiting for the national (GovCA) stamp',
+  'document.awaiting_govca_signatures': 'Everyone signed: waiting for GovCA digital signatures',
+  'govca.signer_exempted': 'Allowed to sign without a GovCA certificate',
+  'govca.certificate_refused': 'GovCA certificate refused (revoked, expired or not trusted)',
+  'govca.personal_password_wrong': 'Wrong GovCA certificate password',
+  'govca.stamp_failed': 'National stamp could not be applied',
 };
 
 export const FILE_LABEL: Record<string, string> = {

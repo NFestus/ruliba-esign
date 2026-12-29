@@ -10,6 +10,7 @@ import { FolderSelect } from '../../components/Folders';
 import { ADMIN_DELETABLE, DeleteDocumentDialog } from '../../components/DeleteDocument';
 import { IconDownload } from '../../components/icons';
 import { DocFile, DocumentDetail } from './types';
+import { useGovcaStatus } from '../settings/Govca';
 
 async function download(id: string, kind: string, file: DocFile) {
   const bytes = await apiBytes(`/documents/${id}/files/${kind}?download=1`);
@@ -56,6 +57,8 @@ export function DocumentViewPage() {
     },
   });
   const [govcaSigning, setGovcaSigning] = useState(false);
+  const [exempting, setExempting] = useState<{ id: string; fullName: string } | null>(null);
+  const govcaStatus = useGovcaStatus();
   const waiveM = useMutation({
     mutationFn: (rid: string) => api(`/govca/documents/${id}/recipients/${rid}/complete-without`, { body: {} }),
     onSuccess: () => refresh(),
@@ -134,6 +137,7 @@ export function DocumentViewPage() {
           )}
         </div>
       )}
+      {exempting && <ExemptDialog documentId={d.id} recipient={exempting} onClose={() => setExempting(null)} onDone={() => { setExempting(null); refresh(); }} />}
       {govcaSigning && <GovcaSignDialog documentId={d.id} onClose={() => setGovcaSigning(false)} onDone={() => { setGovcaSigning(false); refresh(); }} />}
       <ErrorBox error={waiveM.error} />
       {d.status === 'AWAITING_STAMP' && (
@@ -310,6 +314,12 @@ export function DocumentViewPage() {
                       </>
                     )}
                   </div>
+                  {r.govcaWaivedAt && !r.govcaRequestedAt && <div className="small muted">Allowed to sign without a GovCA certificate</div>}
+                  {govcaStatus.data?.personalRequired && r.role === 'SIGNER' && !r.isExternal && !r.govcaWaivedAt && ['WAITING', 'SENT', 'VIEWED'].includes(r.status) && (d.isSender || hasRole('ADMIN')) && (
+                    <button className="btn-link small" onClick={() => setExempting(r)}>
+                      Let sign without a GovCA certificate
+                    </button>
+                  )}
                   {r.govcaRequestedAt && (
                     <div className="small">
                       GovCA signature:{' '}
@@ -475,6 +485,36 @@ export function DocumentViewPage() {
         </Dialog>
       )}
     </div>
+  );
+}
+
+/** The sender or an administrator lets one staff signer sign without a GovCA certificate, with a reason. */
+function ExemptDialog({ documentId, recipient, onClose, onDone }: { documentId: string; recipient: { id: string; fullName: string }; onClose: () => void; onDone: () => void }) {
+  const [reason, setReason] = useState('');
+  const m = useMutation({ mutationFn: () => api(`/govca/documents/${documentId}/recipients/${recipient.id}/exempt`, { body: { reason: reason.trim() } }), onSuccess: onDone });
+  return (
+    <Dialog title={`Let ${recipient.fullName} sign without a GovCA certificate?`} onClose={onClose}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          m.mutate();
+        }}
+      >
+        <p className="small">They will sign with their eSign signature only. The reason is kept in the activity log.</p>
+        <ErrorBox error={m.error} />
+        <Field label="Reason" id="exempt-reason" hint="For example: certificate not yet issued by RISA.">
+          <input id="exempt-reason" className="input" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} autoFocus />
+        </Field>
+        <div className="row-end">
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn btn-primary" disabled={m.isPending || reason.trim().length < 5}>
+            Allow
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

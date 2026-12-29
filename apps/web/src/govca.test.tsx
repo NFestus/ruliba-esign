@@ -71,7 +71,7 @@ describe('national level (GovCA) settings', () => {
     await waitFor(() => {
       expect(screen.getByText("RISA's GovCA software is installed (version 1.1.2)")).toBeInTheDocument();
       expect(screen.getByText('Not added yet')).toBeInTheDocument();
-      expect(screen.getByRole('switch')).toBeDisabled();
+      expect(screen.getByRole('switch', { name: /national level/ })).toBeDisabled();
       expect(screen.getByRole('button', { name: 'Add the organisation certificate' })).toBeInTheDocument();
     });
   });
@@ -82,11 +82,27 @@ describe('national level (GovCA) settings', () => {
     await waitFor(() => {
       expect(screen.getByText(/Ruliba Clays Ltd, added by Gisa Admin/)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Replace the certificate' })).toBeInTheDocument();
-      expect(screen.getByRole('switch')).toBeEnabled();
+      expect(screen.getByRole('switch', { name: /national level/ })).toBeEnabled();
     });
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: /national level/ }));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/govca/enabled') && (c.body as { enabled: boolean }).enabled === true)).toBe(true));
-    await waitFor(() => expect(screen.getByRole('switch')).toBeChecked());
+    await waitFor(() => expect(screen.getByRole('switch', { name: /national level/ })).toBeChecked());
+  });
+});
+
+describe('staff must sign with their GovCA certificate', () => {
+  it('an administrator switches it on after confirming', async () => {
+    const calls = serve({ '/govca/status': status(), '/govca/personal-required': status({ personalRequired: true }) });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderWith(<GovcaPanel />);
+    const sw = await screen.findByRole('switch', { name: /Staff must sign with their GovCA certificate/ });
+    expect(sw).toBeEnabled();
+    expect(sw).not.toBeChecked();
+    fireEvent.click(sw);
+    expect(confirm).toHaveBeenCalled();
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/govca/personal-required') && (c.body as { required: boolean }).required === true)).toBe(true));
+    await waitFor(() => expect(screen.getByRole('switch', { name: /Staff must sign/ })).toBeChecked());
+    confirm.mockRestore();
   });
 });
 

@@ -72,6 +72,8 @@ When something is waiting for you, click **Sign** on the dashboard (or the butto
 
 Because you are signed in to eSign, you do not need an emailed code. If you cannot sign it as it is, click **Decline** and say why.
 
+**Signing with your GovCA certificate.** When Ruliba requires it, **Finish signing** asks for the password of your personal GovCA certificate (the `.pfx` file RISA gave you). Add the file once under **Settings → My signature → My GovCA certificate**; after that you only type its password each time you sign. eSign checks the password and asks GovCA that the certificate is still valid; the password is never kept. If you are the last to sign, your GovCA digital signature is added straight away. Otherwise you get an email when everyone has signed, and you type the password once more (**Add my GovCA signature** on the document). If you have no certificate yet, ask the sender: they can let you sign without it.
+
 **Stamps.** If the document has a Stamp box for you, tap it and choose the Ruliba stamp you are allowed to use. If none is listed, ask the administrator: only people named in Settings → Stamps may apply a stamp.
 
 ## 5. Approve a document

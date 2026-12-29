@@ -251,6 +251,8 @@ export class SigningService {
       savedSignatures: saved,
       // Staff with a registered GovCA certificate may choose to add a personal GovCA signature.
       govcaAvailable: !!r.userId && (await this.govca.hasUsablePersonalCertificate(r.userId)),
+      // Staff must sign with their GovCA certificate (switched on by an administrator; not if exempted).
+      govcaRequired: !!r.userId && r.role === 'SIGNER' && !r.govcaWaivedAt && (await this.govca.personalRequired()),
     };
   }
 
@@ -369,11 +371,19 @@ export class SigningService {
       }
     }
     if (problems.length) throw new BadRequestException({ message: problems.join(' '), errors: problems.map((m) => ({ field: 'values', message: m })) });
-    // Personal GovCA signature: only for staff who have registered a GovCA certificate, at their choice.
-    const govcaChosen = !!input.govca;
-    if (govcaChosen && !(r.userId && (await this.govca.hasUsablePersonalCertificate(r.userId)))) {
+    // Personal GovCA signature: for staff who have registered a GovCA certificate, at their choice, or
+    // required of every staff signer when an administrator switched that on (unless the sender or an
+    // administrator exempted this person). Then the certificate password is checked now, at signing.
+    const govcaRequired = !!r.userId && r.role === 'SIGNER' && !r.govcaWaivedAt && (await this.govca.personalRequired());
+    let govcaChosen = !!input.govca || govcaRequired;
+    let govcaCertificate: string | null = null;
+    if (govcaRequired) {
+      if (!input.govcaPassword) throw new BadRequestException({ message: 'Type your GovCA certificate password to sign.', code: 'GOVCA_PASSWORD_REQUIRED' });
+      govcaCertificate = await this.govca.confirmPersonalCertificate({ id: r.userId!, email: r.email, name: r.fullName }, input.govcaPassword, r.documentId, meta);
+    } else if (govcaChosen && !(r.userId && (await this.govca.hasUsablePersonalCertificate(r.userId)))) {
       throw new BadRequestException('Add your GovCA certificate first (Settings, My signature) to sign with it.');
     }
+    govcaChosen = govcaChosen && !!r.userId;
 
     // Store signature images (encrypted) before the transaction; remove them if it fails.
     const stored: { fieldId: string; key: string; wrappedKey: string }[] = [];
@@ -418,6 +428,8 @@ export class SigningService {
               stamps: values.filter((v) => v.stamp).map((v) => v.stamp),
               verifiedVia: c.via,
               govcaSignatureChosen: govcaChosen,
+              ...(govcaCertificate ? { govcaCertificateConfirmed: govcaCertificate, govcaRequired: true } : {}),
+              ...(r.govcaWaivedAt && r.userId ? { govcaExempted: true } : {}),
             },
           },
           tx,
@@ -438,7 +450,21 @@ export class SigningService {
         this.log.error(`Finalising ${r.documentId} failed: ${(e as Error).message}`);
       }
     }
-    return { done: true, documentCompleted: completed };
+    // The last signer's own GovCA signature can go on straight away, with the password just typed
+    // (it cannot be kept for later). Earlier signers are asked once everyone has signed.
+    let govcaSigned = false;
+    if (completed && govcaCertificate && input.govcaPassword) {
+      const doc = await this.db.query.documents.findFirst({ where: eq(documents.id, r.documentId), columns: { status: true } });
+      if (doc?.status === 'AWAITING_SIGNATURES') {
+        try {
+          await this.govca.signAsMe(r.documentId, input.govcaPassword, { id: r.userId!, email: r.email, name: r.fullName }, meta);
+          govcaSigned = true;
+        } catch (e) {
+          this.log.warn(`GovCA signature of ${r.documentId} not added at signing: ${(e as Error).message}`);
+        }
+      }
+    }
+    return { done: true, documentCompleted: completed, govcaSigned };
   }
 
   async decline(c: SignClaims, reason: string, meta: RequestMeta) {

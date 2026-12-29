@@ -11,6 +11,8 @@ import { GovcaService } from './govca.service';
 const PASSWORD_LIMIT = { default: { limit: Number(process.env.AUTH_RATE_LIMIT ?? 10), ttl: 60_000 } };
 
 const enabledSchema = z.object({ enabled: z.boolean() });
+const requiredSchema = z.object({ required: z.boolean() });
+const exemptSchema = z.object({ reason: z.string().trim().min(5, 'Give the reason, at least 5 characters.').max(500) });
 const personalSignSchema = z.object({ password: z.string().min(1, 'Enter your certificate password.').max(200) });
 const stampSchema = z.object({
   documentIds: z.array(z.string().uuid()).min(1, 'Choose at least one document.').max(50, 'Stamp at most 50 documents at a time.'),
@@ -27,7 +29,7 @@ export class GovcaController {
   async status(@CurrentUser() user: AuthUser) {
     const s = await this.govca.status();
     if (user.roles.includes('ADMIN') || user.roles.includes('AUDITOR')) return s;
-    return { enabled: s.enabled };
+    return { enabled: s.enabled, personalRequired: s.personalRequired };
   }
 
   /** Multipart: file = the organisation .pfx/.p12, password = its password (used once, never stored). */
@@ -43,6 +45,20 @@ export class GovcaController {
   @Put('enabled')
   enabled(@Body(new ZodPipe(enabledSchema)) body: z.infer<typeof enabledSchema>, @CurrentUser() user: AuthUser, @Meta() meta: RequestMeta) {
     return this.govca.setEnabled(body.enabled, user, meta);
+  }
+
+  /** Staff signers must sign with their own GovCA certificate (.pfx and password). */
+  @Roles('ADMIN')
+  @Put('personal-required')
+  personalRequired(@Body(new ZodPipe(requiredSchema)) body: z.infer<typeof requiredSchema>, @CurrentUser() user: AuthUser, @Meta() meta: RequestMeta) {
+    return this.govca.setPersonalRequired(body.required, user, meta);
+  }
+
+  /** The sender or an administrator lets this staff signer sign without a GovCA certificate (reason logged). */
+  @Post('documents/:id/recipients/:recipientId/exempt')
+  @HttpCode(200)
+  exempt(@Param('id', ParseUUIDPipe) id: string, @Param('recipientId', ParseUUIDPipe) rid: string, @Body(new ZodPipe(exemptSchema)) body: z.infer<typeof exemptSchema>, @CurrentUser() user: AuthUser, @Meta() meta: RequestMeta) {
+    return this.govca.exemptSigner(id, rid, body.reason, user, meta);
   }
 
   @Roles('ADMIN')

@@ -115,7 +115,7 @@ describe('National level (GovCA) stamp', () => {
   }
 
   it('is off until an organisation certificate is added and it is switched on', async () => {
-    expect((await http.get('/api/govca/status').set(sender).expect(200)).body).toEqual({ enabled: false });
+    expect((await http.get('/api/govca/status').set(sender).expect(200)).body).toEqual({ enabled: false, personalRequired: false });
     const st = (await http.get('/api/govca/status').set(admin).expect(200)).body;
     expect(st).toMatchObject({ enabled: false, certificate: null, software: { installed: true, version: '1.1.2-test' } });
     const id = await draft('Too early');
@@ -146,7 +146,7 @@ describe('National level (GovCA) stamp', () => {
     await pool.end();
     expect(dump.rows.some((r) => String(r.j).includes(PASSWORD))).toBe(false);
     await http.put('/api/govca/enabled').set(admin).send({ enabled: true }).expect(200);
-    expect((await http.get('/api/govca/status').set(sender).expect(200)).body).toEqual({ enabled: true });
+    expect((await http.get('/api/govca/status').set(sender).expect(200)).body).toEqual({ enabled: true, personalRequired: false });
   });
 
   it('holds a national-level document after the last signature until an administrator stamps it', async () => {
@@ -283,6 +283,79 @@ describe('National level (GovCA) stamp', () => {
       expect(after.recipients[0].govcaWaivedAt).toBeTruthy();
       expect(after.events.some((e: { type: string }) => e.type === 'recipient.govca_waived')).toBe(true);
       await http.post(`/api/govca/documents/${id}/recipients/${rid}/complete-without`).set(sender).expect(409);
+    });
+
+    describe('when an administrator requires staff to sign with their certificate', () => {
+      /** Signs the only field, sending `extra` (e.g. the certificate password) with "Finish signing". */
+      async function signWith(id: string, extra: Record<string, unknown>) {
+        const s = await http.post(`/api/documents/${id}/sign-session`).set(sender).expect(200);
+        const sign = { authorization: `Bearer ${s.body.signToken}` };
+        const view = await http.get('/api/sign/session').set(sign).expect(200);
+        if (!view.body.recipient.consentAt) await http.post('/api/sign/session/consent').set(sign).send({ version: view.body.consent.version }).expect(200);
+        const done = await http.post('/api/sign/session/complete').set(sign).send({ values: [{ fieldId: view.body.fields[0].id, image: await png('Sam'), method: 'DRAWN' }], ...extra });
+        return { body: done.body, status: done.status, view: view.body };
+      }
+
+      it('only an administrator switches it on', async () => {
+        await http.put('/api/govca/personal-required').set(sender).send({ required: true }).expect(403);
+        const st = (await http.put('/api/govca/personal-required').set(admin).send({ required: true }).expect(200)).body;
+        expect(st.personalRequired).toBe(true);
+        expect((await http.get('/api/govca/status').set(sender).expect(200)).body.personalRequired).toBe(true);
+      });
+
+      it('asks for the certificate password at signing, checks it with GovCA, and adds the GovCA signature at once', async () => {
+        const id = await draft('Required certificate');
+        await http.post(`/api/documents/${id}/send`).set(sender).send({}).expect(200);
+        const none = await signWith(id, {});
+        expect(none.view.govcaRequired).toBe(true);
+        expect(none.status).toBe(400);
+        expect(none.body.code).toBe('GOVCA_PASSWORD_REQUIRED');
+        const wrong = await signWith(id, { govcaPassword: 'wrong' });
+        expect(wrong.status).toBe(400);
+        expect(wrong.body.message).toMatch(/password does not open/);
+        expect((await http.get(`/api/documents/${id}`).set(sender).expect(200)).body.recipients[0].status).not.toBe('COMPLETED');
+
+        const ok = await signWith(id, { govcaPassword: PASSWORD });
+        expect(ok.status).toBe(200);
+        expect(ok.body).toMatchObject({ done: true, documentCompleted: true, govcaSigned: true });
+        const after = (await http.get(`/api/documents/${id}`).set(sender).expect(200)).body;
+        expect(after.status).toBe('COMPLETED');
+        expect(after.recipients[0].govcaSignedAt).toBeTruthy();
+        const signedEvent = after.events.find((e: { type: string }) => e.type === 'recipient.signed');
+        expect(signedEvent.details).toMatchObject({ govcaRequired: true, govcaCertificateConfirmed: expect.any(String) });
+        const pdf = (await asBuffer(http.get(`/api/documents/${id}/files/signed`).set(sender)).expect(200)).body as Buffer;
+        expect(pdf.toString('latin1')).toContain('%GovCA-signed Jane Doe');
+      });
+
+      it('a staff signer without a certificate cannot sign until the sender lets them, with a reason', async () => {
+        await http.delete('/api/govca/my-certificate').set(sender).expect(200);
+        const id = await draft('No certificate, required');
+        await http.post(`/api/documents/${id}/send`).set(sender).send({}).expect(200);
+        const blocked = await signWith(id, { govcaPassword: PASSWORD });
+        expect(blocked.status).toBe(422);
+        expect(blocked.body.code).toBe('GOVCA_CERTIFICATE_REQUIRED');
+
+        const rid = (await http.get(`/api/documents/${id}`).set(sender).expect(200)).body.recipients[0].id;
+        await http.post(`/api/govca/documents/${id}/recipients/${rid}/exempt`).set(sender).send({ reason: 'no' }).expect(400);
+        await http.post(`/api/govca/documents/${id}/recipients/${rid}/exempt`).set(sender).send({ reason: 'Certificate not yet issued by RISA' }).expect(200);
+        const ok = await signWith(id, {});
+        expect(ok.view.govcaRequired).toBe(false);
+        expect(ok.status).toBe(200);
+        const after = (await http.get(`/api/documents/${id}`).set(sender).expect(200)).body;
+        expect(after.status).toBe('COMPLETED');
+        const exempted = after.events.find((e: { type: string }) => e.type === 'govca.signer_exempted');
+        expect(exempted.details).toMatchObject({ reason: 'Certificate not yet issued by RISA' });
+        await http.post(`/api/govca/documents/${id}/recipients/${rid}/exempt`).set(sender).send({ reason: 'Too late now' }).expect(409);
+      });
+
+      it('switched off, signing is as before', async () => {
+        await http.put('/api/govca/personal-required').set(admin).send({ required: false }).expect(200);
+        const id = await draft('Not required any more');
+        await http.post(`/api/documents/${id}/send`).set(sender).send({}).expect(200);
+        const ok = await signWith(id, {});
+        expect(ok.status).toBe(200);
+        expect(ok.view.govcaRequired).toBe(false);
+      });
     });
   });
 });

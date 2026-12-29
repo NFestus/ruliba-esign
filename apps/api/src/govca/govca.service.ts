@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { and, asc, count, desc, eq, isNull } from 'drizzle-orm';
 import { X509Certificate } from 'node:crypto';
 import { AuditService } from '../audit/audit.service';
@@ -7,7 +7,7 @@ import { CryptoService } from '../common/crypto.service';
 import { RequestMeta } from '../common/request-meta';
 import { AppConfig, CONFIG } from '../config';
 import { Database, DbService } from '../db/db';
-import { documents, settings, signingCertificates } from '../db/schema';
+import { documents, recipients, settings, signingCertificates } from '../db/schema';
 import { FinalizerService, StampConflict, WaiveForbidden } from '../documents/finalizer.service';
 import { SLOW_SIGNING_MS } from '../pdf/seal.service';
 import { GovcaError, GovcaSdk, GovcaStampResult, loadGovcaSdk } from './govca-sdk';
@@ -15,6 +15,8 @@ import { GovcaError, GovcaSdk, GovcaStampResult, loadGovcaSdk } from './govca-sd
 const SETTINGS_KEY = 'govca';
 interface GovcaSettings {
   enabled: boolean;
+  /** Staff signers must sign with their own GovCA certificate (.pfx + password), unless exempted. */
+  personalRequired?: boolean;
   addedBy?: { id: string; name: string } | null;
   addedAt?: string | null;
 }
@@ -126,6 +128,7 @@ export class GovcaService {
           }
         : null,
       enabled: s.enabled && !!cert && cert.notAfter > new Date(),
+      personalRequired: !!s.personalRequired,
       waiting: waiting[0]?.n ?? 0,
     };
   }
@@ -227,6 +230,75 @@ export class GovcaService {
       );
     });
     return this.status();
+  }
+
+  /** Whether staff signers must sign with their own GovCA certificate. */
+  async personalRequired(): Promise<boolean> {
+    return !!(await this.settings()).personalRequired;
+  }
+
+  /** Administrator: require (or stop requiring) staff signers to sign with their GovCA certificate. */
+  async setPersonalRequired(required: boolean, by: AuthUser, meta: RequestMeta) {
+    if (required) await this.availableSdk(); // the signing software must be there before anyone depends on it
+    await this.db.transaction(async (tx) => {
+      const s = await tx.query.settings.findFirst({ where: eq(settings.key, SETTINGS_KEY) });
+      const value: GovcaSettings = { enabled: false, ...((s?.value as GovcaSettings | undefined) ?? {}), personalRequired: required };
+      await tx.insert(settings).values({ key: SETTINGS_KEY, value, updatedById: by.id }).onConflictDoUpdate({ target: settings.key, set: { value, updatedById: by.id } });
+      await this.audit.record({ type: required ? 'govca.personal_required_on' : 'govca.personal_required_off', meta, actor: by }, tx);
+    });
+    return this.status();
+  }
+
+  /**
+   * At signing, when certificates are required: the signer's password must open their registered
+   * certificate, and GovCA must confirm it is still valid (not revoked or expired). The password is
+   * used for this request only. Returns the certificate's fingerprint for the audit entry.
+   */
+  async confirmPersonalCertificate(person: { id: string; email: string; name: string }, password: string, documentId: string, meta: RequestMeta): Promise<string> {
+    const cert = await this.personalCertificate(person.id);
+    if (!cert?.privateKeyEnc) throw new UnprocessableEntityException({ message: 'You must sign with your GovCA certificate. Add it under Settings, My signature (the .pfx file from RISA), or ask the sender to let you sign without it.', code: 'GOVCA_CERTIFICATE_REQUIRED' });
+    if (cert.notAfter <= new Date()) throw new UnprocessableEntityException({ message: 'This certificate has expired. Please renew it with GovCA before signing, then add the new one under Settings, My signature.', code: 'GOVCA_CERTIFICATE_REQUIRED' });
+    const sdk = await this.availableSdk();
+    const pfx = Buffer.from(this.crypto.decryptSecret(cert.privateKeyEnc, `govca:${cert.fingerprintSha256}`), 'base64');
+    const actor = person as AuthUser;
+    let status;
+    try {
+      sdk.certificateDer(pfx, password);
+      status = await sdk.check(pfx, password);
+    } catch (e) {
+      if (e instanceof GovcaError && e.code === 'WRONG_PASSWORD') await this.audit.record({ type: 'govca.personal_password_wrong', meta, actor, documentId });
+      if (e instanceof GovcaError && CERTIFICATE_PROBLEMS.includes(e.code)) await this.recordRefusal({ actor, meta, kind: 'personal' }, e.code, cert.holderName, documentId);
+      throw explain(e);
+    }
+    if (!status.valid) {
+      await this.recordRefusal({ actor, meta, kind: 'personal' }, status.verdict, cert.holderName, documentId);
+      const why: Record<string, string> = {
+        EXPIRED: 'This certificate has expired. Please renew it with GovCA before signing.',
+        REVOKED: 'This certificate has been revoked and can no longer be used. Contact RISA (pki@risa.gov.rw).',
+        STATUS_UNKNOWN: "GovCA could not confirm your certificate's status. Try again in a few minutes.",
+      };
+      throw new UnprocessableEntityException({ message: why[status.verdict] ?? `GovCA did not accept your certificate (${status.verdict}).`, code: status.verdict });
+    }
+    return cert.fingerprintSha256;
+  }
+
+  /**
+   * The sender or an administrator lets one staff signer sign without a GovCA certificate (when
+   * certificates are required), with a reason kept in the audit log. Only before that person signs.
+   */
+  async exemptSigner(documentId: string, recipientId: string, reason: string, user: AuthUser, meta: RequestMeta) {
+    const doc = await this.db.query.documents.findFirst({ where: eq(documents.id, documentId), with: { recipients: true } });
+    if (!doc) throw new NotFoundException('Document not found.');
+    if (doc.senderId !== user.id && !user.roles.includes('ADMIN')) throw new ForbiddenException('Only the sender or an administrator can do this.');
+    const r = doc.recipients.find((x) => x.id === recipientId);
+    if (!r || r.role !== 'SIGNER' || !r.userId) throw new BadRequestException('Only staff signers sign with a GovCA certificate.');
+    if (!['WAITING', 'SENT', 'VIEWED'].includes(r.status)) throw new ConflictException(`${r.fullName} has already finished.`);
+    if (r.govcaWaivedAt) return { ok: true };
+    await this.db.transaction(async (tx) => {
+      await tx.update(recipients).set({ govcaWaivedAt: new Date() }).where(eq(recipients.id, r.id));
+      await this.audit.record({ type: 'govca.signer_exempted', meta, actor: user, documentId, recipientId: r.id, details: { signer: r.fullName, reason } }, tx);
+    });
+    return { ok: true };
   }
 
   /** Lets senders choose the national level (or stops new documents using it; those already sent keep it). */
@@ -361,7 +433,7 @@ export class GovcaService {
   }
 
   /** Adds the signed-in person's GovCA signature to a finished document waiting for it. */
-  async signAsMe(documentId: string, password: string, user: AuthUser, meta: RequestMeta) {
+  async signAsMe(documentId: string, password: string, user: Pick<AuthUser, 'id' | 'email' | 'name'>, meta: RequestMeta) {
     const cert = await this.personalCertificate(user.id);
     if (!cert?.privateKeyEnc) throw new BadRequestException('Add your GovCA certificate first (Settings, My signature).');
     if (cert.notAfter <= new Date()) throw new UnprocessableEntityException('Your GovCA certificate has expired. Add the renewed one under Settings, My signature.');
@@ -377,7 +449,7 @@ export class GovcaService {
       return await this.finalizer.applyPersonalSignature(
         documentId,
         user,
-        (pdf) => this.timed('personal signature', () => sdk.sign(pdf, pfx, password, `${documentId}:${user.id}`), { actor: user, meta, kind: 'personal' }, documentId),
+        (pdf) => this.timed('personal signature', () => sdk.sign(pdf, pfx, password, `${documentId}:${user.id}`), { actor: user as AuthUser, meta, kind: 'personal' }, documentId),
         { fingerprint: cert.fingerprintSha256, holder: cert.holderName },
         meta,
       );
