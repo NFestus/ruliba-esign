@@ -175,6 +175,8 @@ describe('Seal with trusted timestamp and long-term validation data', () => {
     expect(durationMs).toBeGreaterThan(0);
     const doc = await PDFDocument.load(sealed);
     expect(doc.catalog.get(PDFName.of('Perms'))).toBeDefined();
+    // Locked like RISA's signatures: read-only field, locked widget (no "Clear Signature" in viewers)
+    expect(sealed.toString('latin1')).toMatch(/\/T \(Seal\)\s*\/F 644\s[\s\S]*?\/Ff 1\b/);
 
     const report = await checkPdfSignatures(sealed);
     expect(report.signatures).toHaveLength(1);

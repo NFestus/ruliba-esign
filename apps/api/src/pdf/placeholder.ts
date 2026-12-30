@@ -10,6 +10,11 @@ import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFInvalidObject, PDFName
  */
 export type AllowedChanges = 1 | 2;
 
+/** Annotation flags (ISO 32000 12.5.3) and the field flag ReadOnly (12.7.3.1). */
+const LOCKED = 128;
+const LOCKED_CONTENTS = 512;
+const READ_ONLY = 1;
+
 const text = (s: string) => ([...s].some((c) => c.charCodeAt(0) > 127) ? PDFHexString.fromText(s) : PDFString.of(s));
 
 /**
@@ -73,7 +78,10 @@ export function addSealPlaceholder(
       Rect: [0, 0, 0, 0],
       V: signatureRef,
       T: PDFString.of(certified ? 'Seal' : 'Signature1'),
-      F: ANNOTATION_FLAGS.PRINT,
+      // Locked like RISA's own signatures (sign.govca.rw): read-only field, locked widget, so PDF
+      // viewers offer no "Clear Signature". Annotation flags Print 4 + Locked 128 + LockedContents 512.
+      F: ANNOTATION_FLAGS.PRINT | LOCKED | LOCKED_CONTENTS,
+      Ff: READ_ONLY,
       P: page.ref,
       AP: { N: ctx.register(ctx.formXObject([], { BBox: [0, 0, 0, 0], Resources: {} })) },
     }),
