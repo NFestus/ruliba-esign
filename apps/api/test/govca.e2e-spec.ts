@@ -20,20 +20,20 @@ function fakeSdk() {
   const calls = { certify: [] as { what: string; size: number }[], sign: [] as string[], authenticate: 0 };
   /** Set to make GovCA report every certificate as revoked (as if RISA withdrew it after registration). */
   const state = { revoked: false, signFails: false };
-  const der = (pfx: Buffer) => (['IND:', 'REV:'].includes(pfx.subarray(0, 4).toString()) ? pfx.subarray(4) : pfx);
+  const der = (pfx: Buffer) => (['IND:', 'REV:', 'OTH:'].includes(pfx.subarray(0, 4).toString()) ? pfx.subarray(4) : pfx);
   const open = (pfx: Buffer, password: string) => {
     if (password !== PASSWORD) throw new GovcaError('WRONG_PASSWORD', 'wrong password');
     return der(pfx);
   };
   const info = (pfx: Buffer) => ({
     subject: 'CN=Ruliba Clays Ltd',
-    commonName: pfx.subarray(0, 4).toString() === 'IND:' ? 'Jane Doe' : 'Ruliba Clays Ltd',
+    commonName: pfx.subarray(0, 4).toString() === 'IND:' ? 'Sam Sender' : pfx.subarray(0, 4).toString() === 'OTH:' ? 'Jane Doe' : 'Ruliba Clays Ltd',
     issuer: 'CN=GovCA Issuing CA',
     serialNumber: '01',
     email: 'it@ruliba.com',
     notBefore: '2026-01-01T00:00:00Z',
     notAfter: '2028-01-01T00:00:00Z',
-    individual: pfx.subarray(0, 4).toString() === 'IND:',
+    individual: ['IND:', 'OTH:'].includes(pfx.subarray(0, 4).toString()),
     currentlyValid: true,
   });
   const sdk: GovcaSdk = {
@@ -239,11 +239,18 @@ describe('National level (GovCA) stamp', () => {
     it('registers only the person\'s own individual certificate', async () => {
       expect((await upload(orgPfx, PASSWORD).expect(422)).body.message).toMatch(/organisation certificate/);
       await upload(personalPfx, 'wrong').expect(400);
+      // RISA's registration without VID: someone else's certificate is refused, and the refusal is kept
+      const someoneElse = Buffer.concat([Buffer.from('OTH:'), personalPfx.subarray(4)]);
+      const refused = await upload(someoneElse, PASSWORD).expect(422);
+      expect(refused.body).toMatchObject({ code: 'NOT_THE_HOLDER' });
+      expect(refused.body.message).toMatch(/belongs to Jane Doe, not to you \(Sam Sender\)/);
+      const audit = await http.get('/api/audit/events?type=govca.certificate_refused').set(admin).expect(200);
+      expect(JSON.stringify(audit.body)).toContain('NOT_THE_HOLDER');
       const ok = (await upload(personalPfx, PASSWORD).expect(200)).body;
-      expect(ok.certificate).toMatchObject({ holderName: 'Jane Doe', expired: false }); // the stand-in names every individual certificate Jane Doe
+      expect(ok.certificate).toMatchObject({ holderName: 'Sam Sender', expired: false }); // the stand-in names IND: certificates Sam Sender, OTH: ones Jane Doe
       // Removing it and adding the same file again works (the earlier record is reused, not duplicated)
       await http.delete('/api/govca/my-certificate').set(sender).expect(200);
-      expect((await upload(personalPfx, PASSWORD).expect(200)).body.certificate).toMatchObject({ holderName: 'Jane Doe', expired: false });
+      expect((await upload(personalPfx, PASSWORD).expect(200)).body.certificate).toMatchObject({ holderName: 'Sam Sender', expired: false });
       // An unexpected failure inside GovCA's check shows a readable message, not "Internal server error"
       const check = fake.sdk.check;
       fake.sdk.check = async () => {
@@ -262,7 +269,7 @@ describe('National level (GovCA) stamp', () => {
       await http.post(`/api/documents/${id}/send`).set(sender).send({}).expect(200);
       const wrong = await signAll(id, true, sender, 'wrong');
       expect(wrong.status).toBe(400);
-      expect(wrong.view).toMatchObject({ govcaOffered: true, govcaCertificate: { holderName: 'Jane Doe' } });
+      expect(wrong.view).toMatchObject({ govcaOffered: true, govcaCertificate: { holderName: 'Sam Sender' } });
       const r = await signAll(id, true);
       expect(r).toMatchObject({ status: 200, documentCompleted: true, govcaSigned: true });
       const after = (await http.get(`/api/documents/${id}`).set(sender).expect(200)).body;
@@ -296,10 +303,10 @@ describe('National level (GovCA) stamp', () => {
       expect(after.status).toBe('COMPLETED');
       expect(after.recipients[0].govcaSignedAt).toBeTruthy();
       const pdf = (await asBuffer(http.get(`/api/documents/${id}/files/signed`).set(sender)).expect(200)).body as Buffer;
-      expect(pdf.toString('latin1')).toContain('%GovCA-signed Jane Doe');
+      expect(pdf.toString('latin1')).toContain('%GovCA-signed Sam Sender');
       // The document-only copy carries the same signature
       const only = (await asBuffer(http.get(`/api/documents/${id}/files/document`).set(sender)).expect(200)).body as Buffer;
-      expect(only.toString('latin1')).toContain('%GovCA-signed Jane Doe');
+      expect(only.toString('latin1')).toContain('%GovCA-signed Sam Sender');
       expect(outbox.some((m) => m.template === 'document-completed' && m.data.link?.endsWith(id))).toBe(true);
       expect(after.events.some((e: { type: string }) => e.type === 'recipient.govca_signed')).toBe(true);
       // Once added, it cannot be added again
@@ -368,7 +375,7 @@ describe('National level (GovCA) stamp', () => {
         const signedEvent = after.events.find((e: { type: string }) => e.type === 'recipient.signed');
         expect(signedEvent.details).toMatchObject({ govcaRequired: true, govcaCertificateConfirmed: expect.any(String) });
         const pdf = (await asBuffer(http.get(`/api/documents/${id}/files/signed`).set(sender)).expect(200)).body as Buffer;
-        expect(pdf.toString('latin1')).toContain('%GovCA-signed Jane Doe');
+        expect(pdf.toString('latin1')).toContain('%GovCA-signed Sam Sender');
       });
 
       it('a staff signer without a certificate cannot sign until the sender lets them, with a reason', async () => {

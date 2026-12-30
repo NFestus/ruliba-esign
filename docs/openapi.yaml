@@ -1458,7 +1458,7 @@ paths:
         '200':
           description: '{ software, certificate | null }'
     put:
-      summary: 'Register or replace your individual GovCA certificate (multipart: file, password). GovCA checks it; the password is not stored. Organisation certificates are refused here.'
+      summary: 'Register or replace your individual GovCA certificate (multipart: file, password). GovCA checks it; the password is not stored. Organisation certificates are refused here, and so is a certificate that is not the signed-in person''s own (its email or name must match the account; 422 code NOT_THE_HOLDER).'
       responses:
         '200':
           description: '{ software, certificate }'

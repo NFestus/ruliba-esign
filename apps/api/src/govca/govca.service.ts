@@ -11,6 +11,7 @@ import { documents, recipients, settings, signingCertificates } from '../db/sche
 import { FinalizerService, StampConflict, WaiveForbidden } from '../documents/finalizer.service';
 import { SLOW_SIGNING_MS } from '../pdf/seal.service';
 import { GovcaError, GovcaSdk, GovcaStampResult, sharedGovcaSdk, useSharedGovcaSdk } from './govca-sdk';
+import { certificateBelongsTo } from './holder-match';
 
 const SETTINGS_KEY = 'govca';
 interface GovcaSettings {
@@ -453,6 +454,14 @@ export class GovcaService {
   async addMyCertificate(pfx: Buffer | undefined, password: string, user: AuthUser, meta: RequestMeta) {
     const { info, status, x509, fingerprint } = await this.openChecked(pfx, password, { actor: user, meta, kind: 'personal' });
     if (!info.individual) throw new UnprocessableEntityException("This is an organisation certificate. Add your personal (individual) GovCA certificate here; Ruliba's organisation certificate is managed by the administrator.");
+    // RISA's registration without VID: the person is known from their sign-in, so the certificate must be theirs.
+    if (!certificateBelongsTo(info, user)) {
+      await this.recordRefusal({ actor: user, meta, kind: 'personal' }, 'NOT_THE_HOLDER', info.commonName);
+      throw new UnprocessableEntityException({
+        message: `This certificate belongs to ${info.commonName}, not to you (${user.name}). Add your own GovCA certificate. If your name is written differently in eSign, ask an administrator to correct it.`,
+        code: 'NOT_THE_HOLDER',
+      });
+    }
     const replaced = await this.personalCertificate(user.id);
     if (replaced?.fingerprintSha256 === fingerprint) throw new ConflictException('This certificate is already the one in use.');
     const taken = await this.db.query.signingCertificates.findFirst({ where: and(eq(signingCertificates.fingerprintSha256, fingerprint), isNull(signingCertificates.revokedAt)) });
