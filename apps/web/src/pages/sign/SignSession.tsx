@@ -199,6 +199,14 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
           Tap each highlighted box to fill it in. {required.length > 0 && `${required.length - todo.length} of ${required.length} done.`}
         </p>
       )}
+      {consented && (view.govcaOffered || view.govcaRequired) && (
+        <p className="alert alert-info govca-notice">
+          <b>{view.govcaRequired ? 'You sign with your GovCA certificate.' : 'You can sign with your GovCA certificate.'}</b>{' '}
+          {view.govcaCertificate
+            ? `When you press Finish signing, choose "My GovCA certificate" (${view.govcaCertificate.holderName}) and type its password.`
+            : 'When you press Finish signing, choose "My GovCA certificate" and add your .pfx file and its password there.'}
+        </p>
+      )}
 
       <div className="sign-pages">
         <PdfPages
@@ -265,7 +273,9 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
             <button className="btn-link small" onClick={() => setDeclining(true)}>
               Decline
             </button>
-            {!todo.length && view.govcaRequired && <span className="small muted govca-choice">You sign with your GovCA certificate: you will type its password.</span>}
+            {(view.govcaOffered || view.govcaRequired) && (
+              <span className="small muted govca-choice">{view.govcaRequired ? 'With your GovCA certificate' : 'eSign signature or GovCA certificate: you choose at Finish'}</span>
+            )}
             {todo.length ? (
               <button className="btn btn-secondary" onClick={next}>
                 Next field
