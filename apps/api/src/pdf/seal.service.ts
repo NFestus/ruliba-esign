@@ -14,6 +14,7 @@ import { signingCertificates } from '../db/schema';
 import { nul, octets, oid, OID, parseCert, seq } from './der';
 import { appendDss, certDer, makeCrl, revocationData } from './ltv';
 import { addSealPlaceholder, AllowedChanges } from './placeholder';
+import { renumberObjects } from './renumber';
 import { govcaChainSources, sharedGovcaSdk } from '../govca/govca-sdk';
 import { addSignatureTimestamp, Timestamper, TimestampToken, tokenTimestamper, urlTimestamper } from './timestamp';
 
@@ -168,6 +169,7 @@ export class SealService {
     const tsa = this.timestamper();
 
     const doc = await PDFDocument.load(pdf, { updateMetadata: false });
+    renumberObjects(doc); // no holes in the numbering: RISA's software needs that to append GovCA signatures
     const { certified } = addSealPlaceholder(doc, {
       reason,
       contactInfo: 'sign@ruliba.com',

@@ -299,4 +299,31 @@ describe('Seal with trusted timestamp and long-term validation data', () => {
       await db.execute(sql`update signing_certificates set fingerprint_sha256 = ${fp} where fingerprint_sha256 = ${'f'.repeat(64)}`);
     }
   });
+
+  it("numbers the sealed file's objects without holes, so RISA's software can append GovCA signatures (Adobe rejects them otherwise)", async () => {
+    // A source with a hole in its numbering, as files converted from Word have
+    const d = await PDFDocument.create();
+    const dummy = d.context.register(d.context.obj({ Dummy: true }));
+    d.addPage([595, 842]).drawText('Supply contract with a hole', { x: 60, y: 760, size: 16 });
+    d.context.delete(dummy);
+    const source = Buffer.from(await d.save({ useObjectStreams: false }));
+    const firstXref = (b: Buffer) => {
+      const t = b.toString('latin1');
+      const off = Number(/startxref\s+(\d+)/.exec(t)![1]);
+      return [...t.slice(off, t.indexOf('trailer', off)).matchAll(/\n(\d+) (\d+)\r?\n/g)].map((m) => `${m[1]} ${m[2]}`);
+    };
+    expect(firstXref(source)).toHaveLength(2); // the hole: two blocks
+
+    const { sealed } = await sealer.seal(source, 'x', { allowedChanges: 2 });
+    const blocks = firstXref(sealed);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatch(/^0 \d+$/);
+    const report = await checkPdfSignatures(sealed);
+    expect(report.signatures[0]).toMatchObject({ intact: true, certification: 2 });
+    // Same content: one page, same size, same text stream
+    const out = await PDFDocument.load(sealed);
+    expect(out.getPageCount()).toBe(1);
+    expect(out.getPages()[0].getSize()).toEqual({ width: 595, height: 842 });
+    expect(sealed.toString('latin1')).toContain('/DocMDP');
+  });
 });
