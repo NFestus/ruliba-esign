@@ -13,7 +13,7 @@ import { AuditService } from '../src/audit/audit.service';
 import { CryptoService } from '../src/common/crypto.service';
 import { DbService } from '../src/db/db';
 import { body, children, der, nul, oid, OID, octets, parseCert, readTlv, seq, uint } from '../src/pdf/der';
-import { certDer, makeCrl } from '../src/pdf/ltv';
+import { certDer, clearDownloadCache, crlNextUpdate, makeCrl } from '../src/pdf/ltv';
 import { makeCertificate, nativeRsaKey, SealService } from '../src/pdf/seal.service';
 import { checkPdfSignatures } from '../src/pdf/signatures';
 import { readToken, requestTimestamp } from '../src/pdf/timestamp';
@@ -34,12 +34,13 @@ const hasOpenssl = (() => {
 function fakeTsa() {
   const root = makeCertificate({ commonName: 'Test TSA Root', years: 5, isCa: true });
   let base = '';
-  const state: { leaf?: ReturnType<typeof makeCertificate>; requests: number } = { requests: 0 };
+  const state: { leaf?: ReturnType<typeof makeCertificate>; requests: number; crlRequests: number } = { requests: 0, crlRequests: 0 };
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
       if (req.url === '/root.crl') {
+        state.crlRequests++;
         res.end(makeCrl({ caCertDer: certDer(root.certPem), caKeyPem: root.keyPem, revoked: [] }));
         return;
       }
@@ -325,5 +326,15 @@ describe('Seal with trusted timestamp and long-term validation data', () => {
     expect(out.getPageCount()).toBe(1);
     expect(out.getPages()[0].getSize()).toEqual({ width: 595, height: 842 });
     expect(sealed.toString('latin1')).toContain('/DocMDP');
+  });
+
+  it('downloads revocation lists once and reuses them until they go stale, so sealing stays fast', async () => {
+    clearDownloadCache();
+    const before = tsa.state.crlRequests;
+    await Promise.all([sealer.seal(await samplePdf(), 'a'), sealer.seal(await samplePdf(), 'b'), sealer.seal(await samplePdf(), 'c')]);
+    await sealer.seal(await samplePdf(), 'd');
+    expect(tsa.state.crlRequests - before).toBe(1); // four seals, one download
+    const crl = makeCrl({ caCertDer: certDer(tsa.root.certPem), caKeyPem: tsa.root.keyPem, revoked: [], days: 7 });
+    expect(crlNextUpdate(crl)!.getTime()).toBeGreaterThan(Date.now() + 6 * 86_400_000);
   });
 });

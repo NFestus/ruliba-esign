@@ -1,6 +1,6 @@
 import { sign } from 'node:crypto';
 import { PDFDocument, PDFName, PDFRef } from 'pdf-lib';
-import { allCrlUris, body, caIssuerUrls, CertInfo, children, der, nul, oid, OID, octets, parseCert, readTlv, seq, time, uintOf } from './der';
+import { allCrlUris, body, caIssuerUrls, CertInfo, children, der, nul, oid, OID, octets, parseCert, parseTime, readTlv, seq, time, uintOf } from './der';
 
 /**
  * Long-term validation (PAdES "B-LT"). Certificates expire and revocation services go away, so
@@ -22,6 +22,54 @@ async function download(url: string, kind: string): Promise<Buffer> {
   const b = Buffer.from(await res.arrayBuffer());
   if (b.length > MAX_DOWNLOAD) throw new Error(`The ${kind} ${url} is too large`);
   return b;
+}
+
+/**
+ * Downloaded revocation lists and issuer certificates are kept in memory until shortly before they
+ * go stale, instead of being fetched again for every seal (three per document): the downloads took
+ * 1-2 seconds per seal, most of its time. Concurrent requests for the same address share one download.
+ * A CRL is kept until 10 minutes before its nextUpdate (at most 6 hours); an issuer certificate a day.
+ */
+const kept = new Map<string, { data: Promise<Buffer>; until: number }>();
+const CRL_MARGIN_MS = 10 * 60_000;
+const CRL_MAX_KEEP_MS = 6 * 3_600_000;
+const ISSUER_KEEP_MS = 24 * 3_600_000;
+
+async function cached(key: string, load: () => Promise<Buffer>, keepUntil: (b: Buffer) => number): Promise<Buffer> {
+  const hit = kept.get(key);
+  if (hit && hit.until > Date.now()) return hit.data;
+  const data = load();
+  kept.set(key, { data, until: Date.now() + 60_000 }); // shared while it downloads
+  try {
+    const b = await data;
+    kept.set(key, { data, until: keepUntil(b) });
+    return b;
+  } catch (e) {
+    kept.delete(key);
+    throw e;
+  }
+}
+
+/** When a CRL says its successor is due (nextUpdate), or null. */
+export function crlNextUpdate(crl: Buffer): Date | null {
+  try {
+    const tbs = children(crl, readTlv(crl))[0];
+    const times = children(crl, tbs).filter((x) => x.tag === 0x17 || x.tag === 0x18);
+    return times[1] ? parseTime(crl, times[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+const crlKeepUntil = (crl: Buffer) => {
+  const next = crlNextUpdate(crl);
+  const now = Date.now();
+  return next ? Math.min(next.getTime() - CRL_MARGIN_MS, now + CRL_MAX_KEEP_MS) : now + 3_600_000;
+};
+
+/** Tests: forget kept downloads. */
+export function clearDownloadCache() {
+  kept.clear();
 }
 
 /** PEM or DER certificate -> DER. */
@@ -67,7 +115,7 @@ export async function revocationData(certs: Buffer[], known: { issuer: Buffer; c
       }
     }
     for (const url of caIssuerUrls(c)) {
-      const got = await download(url, 'issuer certificate');
+      const got = await cached(`issuer:${url}`, () => download(url, 'issuer certificate'), () => Date.now() + ISSUER_KEEP_MS);
       // Usually one DER certificate; some authorities serve a PKCS#7 bundle (.p7c).
       for (const d of /-----BEGIN/.test(got.toString('latin1', 0, 64)) ? [certDer(got)] : splitBundle(got)) add(d);
       if (all.some((x) => x.subject.equals(c.issuer))) break;
@@ -88,7 +136,7 @@ export async function revocationData(certs: Buffer[], known: { issuer: Buffer; c
     let lastError: unknown;
     for (const url of urls) {
       try {
-        crl = /^ldap:/i.test(url) ? await sources.ldap!(url) : await download(url, 'revocation list');
+        crl = await cached(`crl:${url}`, () => (/^ldap:/i.test(url) ? sources.ldap!(url) : download(url, 'revocation list')), crlKeepUntil);
         break;
       } catch (e) {
         lastError = e;

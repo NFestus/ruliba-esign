@@ -208,14 +208,18 @@ export class FinalizerService {
 
       // Locked against any later change, except staff adding the personal GovCA signatures they chose.
       const allowedChanges = doc.recipients.some((r) => r.role === 'SIGNER' && r.govcaRequestedAt) ? 2 : 1;
-      const { sealed: signed, certificateFingerprint, timestampedAt, durationMs: sealMs } = await this.sealer.seal(stamped, 'Signed by all parties with Ruliba Clays eSign', { allowedChanges });
+      // The three files are sealed side by side (each waits mostly on the timestamp service).
+      const certificate = await certificatePdf(record);
+      const [{ sealed: signed, certificateFingerprint, timestampedAt, durationMs: sealMs }, { sealed: cert }, { sealed: only }] = await Promise.all([
+        this.sealer.seal(stamped, 'Signed by all parties with Ruliba Clays eSign', { allowedChanges }),
+        this.sealer.seal(certificate, 'Certificate of completion issued by Ruliba Clays eSign'),
+        this.sealer.seal(docOnly, 'Signed by all parties with Ruliba Clays eSign', { allowedChanges }),
+      ]);
       const sha = sha256Hex(signed);
       const key = this.storage.newKey(`documents/${documentId}`);
       const { wrappedKey } = await this.storage.put(key, signed);
-      const { sealed: cert } = await this.sealer.seal(await certificatePdf(record), 'Certificate of completion issued by Ruliba Clays eSign');
       const certKey = this.storage.newKey(`documents/${documentId}`);
       const certStored = await this.storage.put(certKey, cert);
-      const { sealed: only } = await this.sealer.seal(docOnly, 'Signed by all parties with Ruliba Clays eSign', { allowedChanges });
       const onlyKey = this.storage.newKey(`documents/${documentId}`);
       const onlyStored = await this.storage.put(onlyKey, only);
       await tx.insert(documentFiles).values({
@@ -314,17 +318,18 @@ export class FinalizerService {
     const certBytes = await this.storage.get(cert.storageKey, cert.wrappedKey);
     if (sha256Hex(docBytes) !== unsealed.sha256 || sha256Hex(certBytes) !== cert.sha256) throw new Error(`Files of ${documentId} do not match their fingerprints`);
 
-    const stampedDoc = await govca.stamp(docBytes, 'document');
-    const stampedCert = await govca.stamp(certBytes, 'certificate');
-    if (!stampedDoc.certified || !stampedCert.certified) throw new Error('GovCA applied an approval signature instead of a certification: the file was already signed');
-    let stampedOnly: Buffer | null = null;
-    if (only) {
-      const onlyBytes = await this.storage.get(only.storageKey, only.wrappedKey);
-      if (sha256Hex(onlyBytes) !== only.sha256) throw new Error(`Files of ${documentId} do not match their fingerprints`);
-      const r = await govca.stamp(onlyBytes, 'document');
-      if (!r.certified) throw new Error('GovCA applied an approval signature instead of a certification: the file was already signed');
-      stampedOnly = r.document;
+    const onlyBytes = only ? await this.storage.get(only.storageKey, only.wrappedKey) : null;
+    if (only && onlyBytes && sha256Hex(onlyBytes) !== only.sha256) throw new Error(`Files of ${documentId} do not match their fingerprints`);
+    // The files are certified side by side (each waits mostly on RISA's timestamp and revocation services).
+    const [stampedDoc, stampedCert, onlyResult] = await Promise.all([
+      govca.stamp(docBytes, 'document'),
+      govca.stamp(certBytes, 'certificate'),
+      onlyBytes ? govca.stamp(onlyBytes, 'document') : Promise.resolve(null),
+    ]);
+    if (!stampedDoc.certified || !stampedCert.certified || (onlyResult && !onlyResult.certified)) {
+      throw new Error('GovCA applied an approval signature instead of a certification: the file was already signed');
     }
+    const stampedOnly: Buffer | null = onlyResult?.document ?? null;
 
     const sealedKey = this.storage.newKey(`documents/${documentId}`);
     const sealedStored = await this.storage.put(sealedKey, stampedDoc.document);
@@ -442,20 +447,20 @@ export class FinalizerService {
         const pdf = await this.storage.get(sealed.storageKey, sealed.wrappedKey);
         if (sha256Hex(pdf) !== sealed.sha256) throw new Error(`Sealed copy of ${documentId} does not match its fingerprint`);
 
-        const result = await sign(pdf);
+        // The document-only copy carries the same signature (absent on documents finished before it
+        // existed); both are signed side by side.
+        const only = doc.files.find((f) => f.kind === 'DOCUMENT_ONLY');
+        const onlyPdf = only ? await this.storage.get(only.storageKey, only.wrappedKey) : null;
+        if (only && onlyPdf && sha256Hex(onlyPdf) !== only.sha256) throw new Error(`Document-only copy of ${documentId} does not match its fingerprint`);
+        const [result, signedOnly] = await Promise.all([sign(pdf), onlyPdf ? sign(onlyPdf) : Promise.resolve(null)]);
         const sha = sha256Hex(result.document);
         const newKey = this.storage.newKey(`documents/${documentId}`);
         newKeys.push(newKey);
         const stored = await this.storage.put(newKey, result.document);
         oldKeys.push(sealed.storageKey);
         await tx.update(documentFiles).set({ storageKey: newKey, wrappedKey: stored.wrappedKey, sizeBytes: result.document.length, sha256: sha }).where(eq(documentFiles.id, sealed.id));
-        // The document-only copy carries the same signatures (absent on documents finished before it existed).
-        const only = doc.files.find((f) => f.kind === 'DOCUMENT_ONLY');
         let onlySha: string | null = null;
-        if (only) {
-          const onlyPdf = await this.storage.get(only.storageKey, only.wrappedKey);
-          if (sha256Hex(onlyPdf) !== only.sha256) throw new Error(`Document-only copy of ${documentId} does not match its fingerprint`);
-          const signedOnly = await sign(onlyPdf);
+        if (only && signedOnly) {
           onlySha = sha256Hex(signedOnly.document);
           const onlyKey = this.storage.newKey(`documents/${documentId}`);
           newKeys.push(onlyKey);
