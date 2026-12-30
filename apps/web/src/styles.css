@@ -565,6 +565,7 @@ fieldset.role-set legend { padding: 0 6px; font: 600 var(--fs-md)/1 var(--font-h
   .govca-steps li + li::before { display: none; }
 }
 .nav-count { margin-left: auto; background: var(--ember); color: #fff; border-radius: 999px; font-size: var(--fs-xs); font-weight: 700; padding: 1px 8px; }
+.govca-cert-card { display: grid; gap: 2px; padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid var(--ember); border-radius: var(--radius-sm); background: var(--surface-2); }
 .govca-notice { margin: 0 0 14px; font-size: var(--fs-md); border-left: 3px solid var(--ember); }
 .govca-choice { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 46ch; }
 

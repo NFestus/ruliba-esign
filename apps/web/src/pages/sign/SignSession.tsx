@@ -57,6 +57,10 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
   const [reason, setReason] = useState('');
   const [stamps, setStamps] = useState<StampOption[]>([]);
   const [choosing, setChoosing] = useState(false);
+  /** Chosen on the signature window's "GovCA certificate" tab; used at Finish, then forgotten. */
+  const [govcaChoice, setGovcaChoice] = useState<{ password: string; file: File | null } | null>(null);
+  /** The signature box shows "GovCA digital signature": signing must then use the certificate. */
+  const [govcaMark, setGovcaMark] = useState(false);
 
   useEffect(() => {
     s.get<SessionView>('').then((v) => {
@@ -92,7 +96,11 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
     }
   }
 
-  function setSig(f: SignField, image: string, method: SignatureMethod) {
+  function setSig(f: SignField, image: string, method: SignatureMethod, govca?: { password: string; file: File | null }) {
+    if (f.type === 'SIGNATURE') {
+      setGovcaChoice(govca ?? null);
+      setGovcaMark(!!govca);
+    }
     const same = applyAll ? view!.fields.filter((x) => x.type === f.type) : [f];
     setValues((v) => ({ ...v, ...Object.fromEntries(same.map((x) => [x.id, { image, method }])) }));
     setPad(null);
@@ -123,8 +131,28 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
 
   /** "Finish signing": staff who may sign with their GovCA certificate first choose how to sign. */
   function finish() {
-    if (view?.govcaRequired || view?.govcaOffered) setChoosing(true);
+    if (govcaChoice) void finishWithGovca(govcaChoice);
+    else if (view?.govcaRequired || view?.govcaOffered || govcaMark) setChoosing(true);
     else complete().catch(() => undefined); // the error shows in the bar
+  }
+
+  /** The signature was made on the "GovCA certificate" tab: add the certificate if new, then sign with it. */
+  async function finishWithGovca(choice: { password: string; file: File | null }) {
+    setGovcaChoice(null); // the password is used once; a retry asks for it again
+    try {
+      if (choice.file) {
+        setBusy(true);
+        const form = new FormData();
+        form.append('password', choice.password);
+        form.append('file', choice.file);
+        const added = await apiUpload<{ certificate: { holderName: string; notAfter: string } | null }>('/govca/my-certificate', form, 'PUT');
+        setView((v) => (v ? { ...v, govcaCertificate: added.certificate, govcaAvailable: true } : v));
+      }
+      await complete({ password: choice.password });
+    } catch (e) {
+      setError(e);
+      setBusy(false);
+    }
   }
 
   /** Sends the signature. With `govca`, the certificate password goes along once and is not kept. */
@@ -203,8 +231,8 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
         <p className="alert alert-info govca-notice">
           <b>{view.govcaRequired ? 'You sign with your GovCA certificate.' : 'You can sign with your GovCA certificate.'}</b>{' '}
           {view.govcaCertificate
-            ? `When you press Finish signing, choose "My GovCA certificate" (${view.govcaCertificate.holderName}) and type its password.`
-            : 'When you press Finish signing, choose "My GovCA certificate" and add your .pfx file and its password there.'}
+            ? `In the signature box, choose the "GovCA certificate" tab (${view.govcaCertificate.holderName}) and type its password.`
+            : 'In the signature box, choose the "GovCA certificate" tab and add your .pfx file and its password.'}
         </p>
       )}
 
@@ -274,7 +302,7 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
               Decline
             </button>
             {(view.govcaOffered || view.govcaRequired) && (
-              <span className="small muted govca-choice">{view.govcaRequired ? 'With your GovCA certificate' : 'eSign signature or GovCA certificate: you choose at Finish'}</span>
+              <span className="small muted govca-choice">{govcaChoice ? 'Signing with your GovCA certificate' : view.govcaRequired ? 'With your GovCA certificate' : 'GovCA certificate: a tab in the signature box'}</span>
             )}
             {todo.length ? (
               <button className="btn btn-secondary" onClick={next}>
@@ -292,7 +320,8 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
 
       {choosing && (
         <SignMethodDialog
-          required={!!view.govcaRequired}
+          required={!!view.govcaRequired || govcaMark}
+          byRuliba={!!view.govcaRequired}
           certificate={view.govcaCertificate ?? null}
           onClose={() => setChoosing(false)}
           onSign={async (govca) => {
@@ -321,7 +350,14 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
               Use my saved {pad.type === 'INITIALS' ? 'initials' : 'signature'}
             </button>
           )}
-          <SignaturePad kind={pad.type as 'SIGNATURE' | 'INITIALS'} defaultName={view.recipient.name} submitLabel="Use this" onCancel={() => setPad(null)} onDone={(r) => setSig(pad, r.image, r.method)} />
+          <SignaturePad
+            kind={pad.type as 'SIGNATURE' | 'INITIALS'}
+            defaultName={view.recipient.name}
+            submitLabel="Use this"
+            onCancel={() => setPad(null)}
+            onDone={(r) => setSig(pad, r.image, r.method, r.govca)}
+            govca={view.govcaOffered || view.govcaRequired ? { certificate: view.govcaCertificate ?? null } : undefined}
+          />
           {view.fields.filter((f) => f.type === pad.type).length > 1 && (
             <label className="checks" style={{ marginTop: 10 }}>
               <span>
@@ -359,11 +395,14 @@ export function SignSession({ signToken, onFinished }: { signToken: string; onFi
  */
 function SignMethodDialog({
   required,
+  byRuliba,
   certificate,
   onClose,
   onSign,
 }: {
   required: boolean;
+  /** Required by Ruliba (admin switch), rather than chosen in the signature box. */
+  byRuliba?: boolean;
   certificate: { holderName: string; notAfter: string } | null;
   onClose: () => void;
   onSign: (govca?: { password: string }) => Promise<void>;
@@ -402,7 +441,7 @@ function SignMethodDialog({
   return (
     <Dialog title={required ? 'Sign with your GovCA certificate' : 'How would you like to sign?'} onClose={onClose}>
       <form onSubmit={submit}>
-        {required && <p className="small">Ruliba requires staff to sign with their personal GovCA certificate.</p>}
+        {required && <p className="small">{byRuliba ? 'Ruliba requires staff to sign with their personal GovCA certificate.' : 'You chose to sign with your GovCA certificate. Type its password again.'}</p>}
         <ErrorBox error={error} />
         <div className="sign-methods" role="radiogroup" aria-label="How to sign">
           {!required && (

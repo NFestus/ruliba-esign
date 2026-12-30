@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
+import { Field, PasswordField } from './ui';
 
 export type SignatureMethod = 'DRAWN' | 'TYPED' | 'UPLOADED';
 export interface SignatureResult {
   image: string; // PNG data URL
   method: SignatureMethod;
+  /** Chosen on the "GovCA certificate" tab: sign with the person's GovCA certificate at Finish. */
+  govca?: { password: string; file: File | null };
+}
+
+/** Offered only while signing a document (staff): the person's registered certificate, if any. */
+export interface GovcaTab {
+  certificate: { holderName: string; notAfter: string } | null;
 }
 
 const W = 600;
@@ -51,14 +59,20 @@ export function SignaturePad({
   onDone,
   onCancel,
   submitLabel,
+  govca,
 }: {
   kind: 'SIGNATURE' | 'INITIALS';
   defaultName: string;
   onDone: (r: SignatureResult) => void;
   onCancel?: () => void;
   submitLabel: string;
+  /** Adds a "GovCA certificate" tab (signatures only, while signing). */
+  govca?: GovcaTab;
 }) {
-  const [tab, setTab] = useState<SignatureMethod>('DRAWN');
+  const [tab, setTab] = useState<SignatureMethod | 'GOVCA'>('DRAWN');
+  const [pfxPassword, setPfxPassword] = useState('');
+  const [pfxFile, setPfxFile] = useState<File | null>(null);
+  const offerGovca = !!govca && kind === 'SIGNATURE';
   const [typed, setTyped] = useState(kind === 'INITIALS' ? initials(defaultName) : defaultName);
   const [font, setFont] = useState<SignatureFont>(SIGNATURE_FONTS[0].family);
   const [uploaded, setUploaded] = useState<string | null>(null);
@@ -127,6 +141,25 @@ export function SignaturePad({
     return trimmed(c);
   }
 
+  /** The mark shown on the page for a GovCA signature: the holder's name and "GovCA digital signature". */
+  async function govcaPng(name: string) {
+    const family = SIGNATURE_FONTS[0].family;
+    await document.fonts.load(fontCss(family, 64), name);
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext('2d')!;
+    let size = 72;
+    ctx.font = fontCss(family, size);
+    while (ctx.measureText(name).width > W - 60 && size > 28) ctx.font = fontCss(family, (size -= 4));
+    ctx.fillStyle = INK;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name, 30, H / 2 - 18);
+    ctx.font = '600 22px system-ui, sans-serif';
+    ctx.fillText('GovCA digital signature', 32, H / 2 + 44);
+    return trimmed(c);
+  }
+
   async function onFile(file: File | undefined) {
     setError(null);
     if (!file) return;
@@ -153,6 +186,12 @@ export function SignaturePad({
 
   async function submit() {
     setError(null);
+    if (tab === 'GOVCA') {
+      const image = await govcaPng(govca?.certificate?.holderName ?? defaultName);
+      if (!image) return;
+      onDone({ image, method: 'TYPED', govca: { password: pfxPassword, file: govca?.certificate ? null : pfxFile } });
+      return;
+    }
     const image = tab === 'DRAWN' ? (canvas.current ? trimmed(canvas.current) : null) : tab === 'TYPED' ? await typedPng() : uploaded;
     if (!image) {
       setError(tab === 'DRAWN' ? 'Draw your signature in the box first.' : tab === 'TYPED' ? 'Type your name first.' : 'Choose a picture first.');
@@ -161,7 +200,9 @@ export function SignaturePad({
     onDone({ image, method: tab });
   }
 
-  const ready = tab === 'DRAWN' ? hasInk : tab === 'TYPED' ? typed.trim().length > 0 : !!uploaded;
+  const ready =
+    tab === 'GOVCA' ? !!pfxPassword && (!!govca?.certificate || !!pfxFile) : tab === 'DRAWN' ? hasInk : tab === 'TYPED' ? typed.trim().length > 0 : !!uploaded;
+  const until = (d: string) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Kigali' }).format(new Date(d));
   const what = kind === 'INITIALS' ? 'initials' : 'signature';
 
   return (
@@ -172,6 +213,7 @@ export function SignaturePad({
             ['DRAWN', 'Draw'],
             ['TYPED', 'Type'],
             ['UPLOADED', 'Upload'],
+            ...(offerGovca ? ([['GOVCA', 'GovCA certificate']] as const) : []),
           ] as const
         ).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)} type="button">
@@ -226,6 +268,25 @@ export function SignaturePad({
           {uploaded && <img className="sig-preview" src={uploaded} alt={`Your uploaded ${what}`} />}
           <p className="small muted">A photo of your signature on white paper works best.</p>
         </>
+      )}
+      {tab === 'GOVCA' && (
+        <div className="stack">
+          <p className="small">
+            Sign with your personal GovCA certificate from RISA: a digital signature from Rwanda's national PKI is added to the document, and your name is shown in this box.
+          </p>
+          {govca?.certificate ? (
+            <div className="govca-cert-card">
+              <b>{govca.certificate.holderName}</b>
+              <span className="small muted">GovCA certificate, valid until {until(govca.certificate.notAfter)}</span>
+            </div>
+          ) : (
+            <Field label="Certificate file (.pfx or .p12)" id="pad-pfx" hint="The file RISA gave you. It is kept encrypted in your account (Settings, My signature) for next time.">
+              <input id="pad-pfx" className="input" type="file" accept=".pfx,.p12,application/x-pkcs12" onChange={(e) => setPfxFile(e.target.files?.[0] ?? null)} />
+            </Field>
+          )}
+          <PasswordField label="Certificate password" autoComplete="off" value={pfxPassword} onChange={(e) => setPfxPassword(e.target.value)} />
+          <p className="small muted">It is checked with GovCA when you press Finish signing, and not kept.</p>
+        </div>
       )}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
       <div className="row-end">
